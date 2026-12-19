@@ -621,6 +621,20 @@ pub fn parse_complex_query(
             errors: None,
         })
     })?;
+    // `ComplexFilterBackend._apply_json_filter`: `if not filter_data: return
+    // queryset` — Python falsy JSON values (notably the frontend's default
+    // `?filters={}`) mean "no filters", not a validation error.
+    let is_falsy = match &parsed {
+        JsonValue::Null => true,
+        JsonValue::Bool(value) => !value,
+        JsonValue::Number(value) => value.as_f64() == Some(0.0),
+        JsonValue::String(value) => value.is_empty(),
+        JsonValue::Array(value) => value.is_empty(),
+        JsonValue::Object(value) => value.is_empty(),
+    };
+    if is_falsy {
+        return Ok(None);
+    }
     if !parsed.is_object() {
         return Err(QueryError::Api(ApiError {
             status: 400,
@@ -1067,5 +1081,23 @@ mod tests {
             error.detail().expect("detail").to_serde(),
             serde_json::json!({"message": "Filtering on field 'unknown_field' is not allowed", "code": "invalid_filter_field"})
         );
+    }
+
+    #[test]
+    fn empty_filter_object_is_no_filter() {
+        for query in [
+            "filters=%7B%7D",
+            "filters=null",
+            "filters=%5B%5D",
+            "filters=",
+        ] {
+            let params = QueryDict::parse(query, None).expect("query");
+            assert!(
+                parse_complex_query(&params, Tz::UTC)
+                    .expect("empty filter should be accepted")
+                    .is_none(),
+                "query {query} should produce no filters"
+            );
+        }
     }
 }

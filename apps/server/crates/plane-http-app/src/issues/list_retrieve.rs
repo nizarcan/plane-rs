@@ -31,13 +31,16 @@ use plane_jobs::celery::args::TaskArg;
 use plane_query::json::Json;
 use plane_query::sql::{Sql, Value};
 use plane_serializers::fields::{DrfPk, DrfUuid, DrfUuidList, PyDate};
-use plane_serializers::{DrfError, DrfSerialize, DrfWriter, FilterMode, RenderCtx};
+use plane_serializers::{
+    DrfError, DrfSerialize, DrfValue, DrfWriter, Expansion, Expansions, FilterMode, RenderCtx,
+};
 use uuid::Uuid;
 
 use super::list_common::{
     client, error_body, kwarg_text, kwarg_uuid, project_with_membership, user_id,
 };
 use crate::common::jobs;
+use crate::issues::sub_resources::sub_common::AssetParts;
 
 /// Register the three routes.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
@@ -671,7 +674,7 @@ fn retrieve<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         )
         .await?;
 
-        detail_response(ctx, &row, false, &expand)
+        detail_response(client, ctx, &row, false, &expand).await
     })
 }
 
@@ -716,7 +719,7 @@ fn archive_retrieve<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             return Ok(error_body(404, "The required object does not exist."));
         };
         let expand = ctx.expand().unwrap_or_default();
-        archived_response(ctx, &row, &expand)
+        archived_response(client, ctx, &row, &expand).await
     })
 }
 
@@ -807,7 +810,7 @@ fn by_identifier<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
         )
         .await?;
 
-        detail_response(ctx, &row, true, &expand)
+        detail_response(client, ctx, &row, true, &expand).await
     })
 }
 
@@ -862,18 +865,291 @@ async fn fetch_one(client: &Client, sql: &Sql) -> Result<Option<tokio_postgres::
     Ok(sql.query(client).await?.into_iter().next())
 }
 
-/// The render context: `IssueDetailSerializer(issue, expand=self.expand)` never
-/// receives `fields=`, so the mask is `None`.
-fn render_context<'a>(ctx: &'a ViewCtx<'a>, expand: &'a [&'a str]) -> RenderCtx<'a> {
-    let timezone: &'a chrono_tz::Tz = match ctx.timezone {
-        Some(timezone) => timezone,
-        None => &chrono_tz::UTC,
+#[derive(Default)]
+struct DetailExpansionData {
+    parent: Option<ParentExpansion>,
+    reactions: Vec<ReactionExpansion>,
+    links: Vec<LinkExpansion>,
+    attachments: Vec<AttachmentExpansion>,
+}
+
+struct ParentExpansion {
+    id: Uuid,
+    sequence_id: i64,
+    project_id: Uuid,
+}
+
+struct ReactionExpansion {
+    id: Uuid,
+    actor: Uuid,
+    issue: Uuid,
+    reaction: String,
+    display_name: String,
+}
+
+struct LinkExpansion {
+    id: Uuid,
+    issue_id: Uuid,
+    title: Option<String>,
+    url: String,
+    metadata: Option<String>,
+    created_by_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+}
+
+struct AttachmentExpansion {
+    id: Uuid,
+    asset: String,
+    attributes: String,
+    created_by: Option<Uuid>,
+    updated_at: DateTime<Utc>,
+    updated_by: Option<Uuid>,
+    asset_url: Option<String>,
+}
+
+/// Resolve the `expand=` relations of `IssueDetailSerializer`
+/// (`plane/app/serializers/base.py:142-190`): `parent`, `issue_reactions`,
+/// `issue_link` and the special-cased `issue_attachments` block. The frontend
+/// requests all four on every work-item detail load; leaving any unresolved
+/// makes `Expansions::write_injected` fail with a 500.
+async fn load_detail_expansions(
+    client: &Client,
+    issue_id: Uuid,
+    parent_id: Option<Uuid>,
+    expand: &[&str],
+    _slug: &str,
+) -> Result<DetailExpansionData, ViewError> {
+    let mut data = DetailExpansionData::default();
+    if expand.contains(&"parent")
+        && let Some(parent_id) = parent_id
+    {
+        let rows = client
+            .query(
+                "SELECT id, sequence_id, project_id FROM issues WHERE id = $1",
+                &[&parent_id],
+            )
+            .await
+            .map_err(ViewError::from)?;
+        if let Some(row) = rows.first() {
+            data.parent = Some(ParentExpansion {
+                id: row.get(0),
+                sequence_id: i64::from(row.get::<_, i32>(1)),
+                project_id: row.get(2),
+            });
+        }
+    }
+    if expand.contains(&"issue_reactions") {
+        let rows = client
+            .query(
+                "SELECT r.id, r.actor_id, r.issue_id, r.reaction, COALESCE(u.display_name, '') \
+                 FROM issue_reactions r LEFT JOIN users u ON u.id = r.actor_id \
+                 WHERE r.deleted_at IS NULL AND r.issue_id = $1 \
+                 ORDER BY r.created_at DESC",
+                &[&issue_id],
+            )
+            .await
+            .map_err(ViewError::from)?;
+        data.reactions = rows
+            .iter()
+            .map(|row| ReactionExpansion {
+                id: row.get(0),
+                actor: row.get(1),
+                issue: row.get(2),
+                reaction: row.get(3),
+                display_name: row.get(4),
+            })
+            .collect();
+    }
+    if expand.contains(&"issue_link") {
+        let rows = client
+            .query(
+                "SELECT l.id, l.issue_id, l.title, l.url, l.metadata::text, l.created_by_id, l.created_at \
+                 FROM issue_links l \
+                 WHERE l.issue_id = $1 AND l.deleted_at IS NULL \
+                 ORDER BY l.created_at DESC",
+                &[&issue_id],
+            )
+            .await
+            .map_err(ViewError::from)?;
+        data.links = rows
+            .iter()
+            .map(|row| LinkExpansion {
+                id: row.get(0),
+                issue_id: row.get(1),
+                title: row.get(2),
+                url: row.get(3),
+                metadata: row.get(4),
+                created_by_id: row.get(5),
+                created_at: row.get(6),
+            })
+            .collect();
+    }
+    if expand.contains(&"issue_attachments") {
+        let rows = client
+            .query(
+                "SELECT f.id, f.asset, f.attributes::text, f.created_by_id, f.updated_at, \
+                        f.updated_by_id, f.entity_type, f.project_id, f.issue_id, w.slug \
+                 FROM file_assets f LEFT JOIN workspaces w ON w.id = f.workspace_id \
+                 WHERE f.issue_id = $1 AND f.entity_type = 'ISSUE_ATTACHMENT' \
+                   AND f.deleted_at IS NULL \
+                 ORDER BY f.created_at DESC",
+                &[&issue_id],
+            )
+            .await
+            .map_err(ViewError::from)?;
+        data.attachments = rows
+            .iter()
+            .map(|row| {
+                let id: Uuid = row.get(0);
+                let asset: String = row.get(1);
+                let attributes: String = row.get(2);
+                let created_by: Option<Uuid> = row.get(3);
+                let updated_at: DateTime<Utc> = row.get(4);
+                let updated_by: Option<Uuid> = row.get(5);
+                let entity_type: Option<String> = row.get(6);
+                let project_id: Option<Uuid> = row.get(7);
+                let attachment_issue_id: Option<Uuid> = row.get(8);
+                let workspace_slug: Option<String> = row.get(9);
+                let asset_url = AssetParts {
+                    id,
+                    entity_type,
+                    project_id,
+                    issue_id: attachment_issue_id,
+                    workspace_slug,
+                }
+                .url();
+                AttachmentExpansion {
+                    id,
+                    asset,
+                    attributes,
+                    created_by,
+                    updated_at,
+                    updated_by,
+                    asset_url,
+                }
+            })
+            .collect();
+    }
+    Ok(data)
+}
+
+fn build_expansion_values(data: &DetailExpansionData) -> Vec<Expansion<'_>> {
+    let mut values = Vec::new();
+
+    let parent = match &data.parent {
+        Some(parent) => DrfValue::Object(vec![
+            ("id", DrfValue::Uuid(parent.id)),
+            ("sequence_id", DrfValue::Int(parent.sequence_id)),
+            ("project_id", DrfValue::Uuid(parent.project_id)),
+        ]),
+        None => DrfValue::Null,
     };
-    RenderCtx::new(timezone, None, expand)
+    values.push(Expansion {
+        name: "parent",
+        value: parent,
+    });
+
+    let reactions = data
+        .reactions
+        .iter()
+        .map(|reaction| {
+            DrfValue::Object(vec![
+                ("id", DrfValue::Uuid(reaction.id)),
+                ("actor", DrfValue::Uuid(reaction.actor)),
+                ("issue", DrfValue::Uuid(reaction.issue)),
+                ("reaction", DrfValue::Str(reaction.reaction.as_str())),
+                (
+                    "display_name",
+                    DrfValue::Str(reaction.display_name.as_str()),
+                ),
+            ])
+        })
+        .collect();
+    values.push(Expansion {
+        name: "issue_reactions",
+        value: DrfValue::Array(reactions),
+    });
+
+    let links = data
+        .links
+        .iter()
+        .map(|link| {
+            DrfValue::Object(vec![
+                ("id", DrfValue::Uuid(link.id)),
+                ("issue_id", DrfValue::Uuid(link.issue_id)),
+                (
+                    "title",
+                    link.title.as_deref().map_or(DrfValue::Null, DrfValue::Str),
+                ),
+                ("url", DrfValue::Str(link.url.as_str())),
+                (
+                    "metadata",
+                    link.metadata
+                        .as_deref()
+                        .map_or(DrfValue::Null, DrfValue::JsonText),
+                ),
+                (
+                    "created_by_id",
+                    link.created_by_id.map_or(DrfValue::Null, DrfValue::Uuid),
+                ),
+                ("created_at", DrfValue::DateTime(link.created_at)),
+            ])
+        })
+        .collect();
+    values.push(Expansion {
+        name: "issue_link",
+        value: DrfValue::Array(links),
+    });
+
+    let attachments = data
+        .attachments
+        .iter()
+        .map(|attachment| {
+            DrfValue::Object(vec![
+                ("id", DrfValue::Uuid(attachment.id)),
+                ("asset", DrfValue::Str(attachment.asset.as_str())),
+                (
+                    "attributes",
+                    DrfValue::JsonText(attachment.attributes.as_str()),
+                ),
+                (
+                    "created_by",
+                    attachment.created_by.map_or(DrfValue::Null, DrfValue::Uuid),
+                ),
+                ("updated_at", DrfValue::DateTime(attachment.updated_at)),
+                (
+                    "updated_by",
+                    attachment.updated_by.map_or(DrfValue::Null, DrfValue::Uuid),
+                ),
+                (
+                    "asset_url",
+                    attachment
+                        .asset_url
+                        .as_deref()
+                        .map_or(DrfValue::Null, DrfValue::Str),
+                ),
+            ])
+        })
+        .collect();
+    values.push(Expansion {
+        name: "issue_attachments",
+        value: DrfValue::Array(attachments),
+    });
+
+    values
+}
+
+fn detail_render_context<'a>(
+    timezone: &'a chrono_tz::Tz,
+    expand: &'a [&'a str],
+    values: &'a [Expansion<'a>],
+) -> RenderCtx<'a> {
+    RenderCtx::new(timezone, None, expand).with_expansions(Expansions::new(expand, values))
 }
 
 /// `IssueViewSet.retrieve` / `IssueDetailIdentifierEndpoint` response.
-fn detail_response(
+async fn detail_response(
+    client: &Client,
     ctx: &ViewCtx<'_>,
     row: &tokio_postgres::Row,
     is_intake: bool,
@@ -886,8 +1162,14 @@ fn detail_response(
     let label_ids: Option<Vec<Uuid>> = row.get(32);
     let assignee_ids: Option<Vec<Uuid>> = row.get(33);
     let module_ids: Option<Vec<Uuid>> = row.get(34);
+    let issue_id: Uuid = row.get(5);
+    let parent_id: Option<Uuid> = row.get(8);
+    let slug = kwarg_text(ctx, "slug")?;
+    let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+    let expansion_data = load_detail_expansions(client, issue_id, parent_id, expand, slug).await?;
+    let expansion_values = build_expansion_values(&expansion_data);
     let detail = IssueDetail {
-        id: row.get(5),
+        id: issue_id,
         name,
         state_id: row.get(9),
         sort_order: row.get(21),
@@ -898,7 +1180,7 @@ fn detail_response(
         target_date: row.get(19),
         sequence_id: i64::from(row.get::<_, i32>(20)),
         project_id: row.get(6),
-        parent_id: row.get(8),
+        parent_id,
         cycle_id: Some(cycle_id),
         module_ids: Some(module_ids.unwrap_or_default()),
         label_ids: Some(label_ids.unwrap_or_default()),
@@ -916,7 +1198,7 @@ fn detail_response(
         is_subscribed: Some(row.get(35)),
         is_intake: if is_intake { Some(row.get(36)) } else { None },
     };
-    let context = render_context(ctx, expand);
+    let context = detail_render_context(&timezone, expand, &expansion_values);
     Ok(ViewResponse::raw(
         200,
         APPLICATION_JSON,
@@ -926,7 +1208,8 @@ fn detail_response(
 
 /// `IssueArchiveViewSet.retrieve` response: every annotation is absent, so only
 /// the model columns and `is_subscribed` are emitted.
-fn archived_response(
+async fn archived_response(
+    client: &Client,
     ctx: &ViewCtx<'_>,
     row: &tokio_postgres::Row,
     expand: &[&str],
@@ -934,8 +1217,14 @@ fn archived_response(
     let name: String = row.get(1);
     let description_html: String = row.get(18);
     let priority: String = row.get(6);
+    let issue_id: Uuid = row.get(0);
+    let parent_id: Option<Uuid> = row.get(11);
+    let slug = kwarg_text(ctx, "slug")?;
+    let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+    let expansion_data = load_detail_expansions(client, issue_id, parent_id, expand, slug).await?;
+    let expansion_values = build_expansion_values(&expansion_data);
     let detail = IssueDetail {
-        id: row.get(0),
+        id: issue_id,
         name,
         state_id: row.get(2),
         sort_order: row.get(3),
@@ -946,7 +1235,7 @@ fn archived_response(
         target_date: row.get(8),
         sequence_id: i64::from(row.get::<_, i32>(9)),
         project_id: row.get(10),
-        parent_id: row.get(11),
+        parent_id,
         cycle_id: None,
         module_ids: None,
         label_ids: None,
@@ -964,7 +1253,7 @@ fn archived_response(
         is_subscribed: Some(row.get(19)),
         is_intake: None,
     };
-    let context = render_context(ctx, expand);
+    let context = detail_render_context(&timezone, expand, &expansion_values);
     Ok(ViewResponse::raw(
         200,
         APPLICATION_JSON,
