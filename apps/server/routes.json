@@ -1,7 +1,7 @@
 {
   "generated_from": {
-    "commit": "26c84a701e2cb05cc2dfbb2f02927a85d93454f6",
-    "django_version": "5.2.17",
+    "commit": "08190e956a89c7e1f664a9cd76f246a536837bb2",
+    "django_version": "5.2.20",
     "drf_version": "3.18.3",
     "settings_module": "plane.settings.production",
     "enable_drf_spectacular": true
@@ -2004,7 +2004,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -2154,7 +2154,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -2250,7 +2250,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -2347,7 +2347,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -2692,7 +2692,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -2843,7 +2843,7 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "rest_framework.throttling.AnonRateThrottle"
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -3158,7 +3158,8 @@
         "rest_framework.permissions.IsAuthenticated"
       ],
       "throttle_classes": [
-        "plane.throttles.asset.AssetRateThrottle"
+        "plane.throttles.asset.AssetRateThrottle",
+        "plane.throttles.asset.AssetUserRateThrottle"
       ],
       "dynamic_authenticators": false,
       "dynamic_permissions": false,
@@ -10345,7 +10346,7 @@
         "get_permissions": null,
         "get_authenticators": null,
         "get_throttles": null,
-        "initial": null,
+        "initial": "plane.app.views.issue.reaction.IssueReactionViewSet",
         "dispatch": null,
         "handle_exception": null,
         "finalize_response": null,
@@ -10485,7 +10486,7 @@
         "get_permissions": null,
         "get_authenticators": null,
         "get_throttles": null,
-        "initial": null,
+        "initial": "plane.app.views.issue.reaction.IssueReactionViewSet",
         "dispatch": null,
         "handle_exception": null,
         "finalize_response": null,
@@ -14889,7 +14890,7 @@
           "POST"
         ],
         "actions_json": {
-          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"parent\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Parent\"},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":false,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":false,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
+          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":true,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
         },
         "error": null,
         "get_object_required": false
@@ -15261,7 +15262,7 @@
           "POST"
         ],
         "actions_json": {
-          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"parent\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Parent\"},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":false,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":false,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
+          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":true,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
         },
         "error": null,
         "get_object_required": false
@@ -15376,7 +15377,7 @@
           "POST"
         ],
         "actions_json": {
-          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"parent\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Parent\"},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":false,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":false,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
+          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":true,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
         },
         "error": null,
         "get_object_required": false
@@ -15484,7 +15485,7 @@
           "POST"
         ],
         "actions_json": {
-          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"parent\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Parent\"},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":false,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":false,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
+          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Name\"},\"owned_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Owned by\"},\"access\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Access\",\"choices\":[{\"value\":0,\"display_name\":\"Public\"},{\"value\":1,\"display_name\":\"Private\"}]},\"color\":{\"type\":\"string\",\"required\":false,\"read_only\":false,\"label\":\"Color\",\"max_length\":255},\"labels\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Labels\",\"child\":{\"type\":\"field\",\"required\":true,\"read_only\":false}},\"is_favorite\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is favorite\"},\"is_locked\":{\"type\":\"boolean\",\"required\":false,\"read_only\":true,\"label\":\"Is locked\"},\"archived_at\":{\"type\":\"date\",\"required\":false,\"read_only\":true,\"label\":\"Archived at\"},\"workspace\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified By\"},\"view_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"View props\"},\"logo_props\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Logo props\"},\"label_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Label ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}},\"project_ids\":{\"type\":\"list\",\"required\":false,\"read_only\":false,\"label\":\"Project ids\",\"child\":{\"type\":\"string\",\"required\":true,\"read_only\":false}}}"
         },
         "error": null,
         "get_object_required": false
@@ -18024,7 +18025,17 @@
       },
       "method_permissions": {
         "get": [],
-        "post": []
+        "post": [
+          {
+            "decorator": "allow_permission",
+            "allowed_roles": [
+              "ADMIN"
+            ],
+            "level": "PROJECT",
+            "creator": false,
+            "model": null
+          }
+        ]
       },
       "method_throttles": {
         "get": [],
@@ -18102,16 +18113,16 @@
           "project_implements_update": false
         },
         "partial_update": {
-          "owner": "rest_framework.mixins.UpdateModelMixin",
+          "owner": "plane.app.views.project.base.DeployBoardViewSet",
           "mixin_provided": true,
-          "project_implemented": false,
+          "project_implemented": true,
           "project_implements_create": false,
           "project_implements_update": false
         },
         "destroy": {
-          "owner": "rest_framework.mixins.DestroyModelMixin",
+          "owner": "plane.app.views.project.base.DeployBoardViewSet",
           "mixin_provided": true,
-          "project_implemented": false,
+          "project_implemented": true,
           "project_implements_create": false,
           "project_implements_update": false
         }
@@ -18144,8 +18155,28 @@
       },
       "method_permissions": {
         "get": [],
-        "patch": [],
-        "delete": []
+        "patch": [
+          {
+            "decorator": "allow_permission",
+            "allowed_roles": [
+              "ADMIN"
+            ],
+            "level": "PROJECT",
+            "creator": false,
+            "model": null
+          }
+        ],
+        "delete": [
+          {
+            "decorator": "allow_permission",
+            "allowed_roles": [
+              "ADMIN"
+            ],
+            "level": "PROJECT",
+            "creator": false,
+            "model": null
+          }
+        ]
       },
       "method_throttles": {
         "get": [],
@@ -22130,10 +22161,8 @@
         "attempts": [
           "POST"
         ],
-        "actions_json": {
-          "POST": "{\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"workspace\":{\"type\":\"nested object\",\"required\":false,\"read_only\":true,\"label\":\"Workspace\",\"children\":{\"name\":{\"type\":\"string\",\"required\":false,\"read_only\":true,\"label\":\"Workspace Name\"},\"slug\":{\"type\":\"slug\",\"required\":false,\"read_only\":true,\"label\":\"Slug\"},\"id\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Id\"},\"logo_url\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Logo url\"}}},\"invite_link\":{\"type\":\"field\",\"required\":false,\"read_only\":true,\"label\":\"Invite link\"},\"created_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Created At\"},\"updated_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Last Modified At\"},\"deleted_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":false,\"label\":\"Deleted At\"},\"email\":{\"type\":\"string\",\"required\":false,\"read_only\":true,\"label\":\"Email\"},\"accepted\":{\"type\":\"boolean\",\"required\":false,\"read_only\":false,\"label\":\"Accepted\"},\"token\":{\"type\":\"string\",\"required\":false,\"read_only\":true,\"label\":\"Token\"},\"message\":{\"type\":\"string\",\"required\":false,\"read_only\":true,\"label\":\"Message\"},\"responded_at\":{\"type\":\"datetime\",\"required\":false,\"read_only\":true,\"label\":\"Responded at\"},\"role\":{\"type\":\"choice\",\"required\":false,\"read_only\":false,\"label\":\"Role\",\"choices\":[{\"value\":20,\"display_name\":\"Admin\"},{\"value\":15,\"display_name\":\"Member\"},{\"value\":5,\"display_name\":\"Guest\"}]},\"created_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Created By\"},\"updated_by\":{\"type\":\"field\",\"required\":false,\"read_only\":false,\"label\":\"Last Modified By\"}}"
-        },
-        "error": null,
+        "actions_json": {},
+        "error": "AttributeError: 'WorkspaceInvitationsViewset' object has no attribute 'kwargs'",
         "get_object_required": false
       },
       "group": "app",
@@ -40978,7 +41007,14 @@
         "post": []
       },
       "method_throttles": {
-        "post": []
+        "post": [
+          {
+            "decorator": "throttle_auth_redirect",
+            "is_app": true,
+            "is_space": false,
+            "is_admin": false
+          }
+        ]
       },
       "authentication_classes": [],
       "permission_classes": [],
@@ -41149,7 +41185,14 @@
         "post": []
       },
       "method_throttles": {
-        "post": []
+        "post": [
+          {
+            "decorator": "throttle_auth_redirect",
+            "is_app": false,
+            "is_space": true,
+            "is_admin": false
+          }
+        ]
       },
       "authentication_classes": [],
       "permission_classes": [],

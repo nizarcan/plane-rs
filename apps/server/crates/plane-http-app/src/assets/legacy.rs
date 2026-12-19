@@ -373,12 +373,26 @@ fn asset_error(ctx: &ViewCtx<'_>) -> Option<Detail> {
                 "asset",
             );
             match part {
-                Some(Part::File { size: 0 }) => {
+                Some(Part::File { size: 0, .. }) => {
                     // `InMemoryUploadedFile.size == 0` and `allow_empty_file`
                     // is False (`fields.py:1586-1587`).
                     Some(Detail::new("The submitted file is empty.", "empty"))
                 }
-                Some(Part::File { .. }) => None,
+                Some(Part::File { size, content_type }) => {
+                    // `FileAssetSerializer.validate_asset` calls
+                    // `validate_uploaded_file` (`plane/app/serializers/
+                    // asset.py:12-22`, `:55-56`): the declared content type
+                    // must be in the attachment allow-list and the file size
+                    // at most `FILE_SIZE_LIMIT`.
+                    match support::validate_uploaded_file(
+                        Some(&content_type),
+                        size as i64,
+                        ctx.settings.limits.file_size_limit,
+                    ) {
+                        Ok(()) => None,
+                        Err(message) => Some(Detail::new(message, "invalid")),
+                    }
+                }
                 // A part without a filename is a text field
                 // (`django/http/multipartparser.py:265-282`); so is a plain
                 // form value.
@@ -396,8 +410,8 @@ fn asset_error(ctx: &ViewCtx<'_>) -> Option<Detail> {
 enum Part {
     /// A `filename` was present and survives Django's `sanitize_file_name`:
     /// `MultiPartParser` builds an `InMemoryUploadedFile` and `FileField` sees
-    /// `.name`/`.size`.
-    File { size: usize },
+    /// `.name`/`.size`/`.content_type`.
+    File { size: usize, content_type: String },
     /// The part had no `filename`: it is a POST field, i.e. a string.
     Text,
 }
@@ -464,8 +478,22 @@ fn multipart_field(content_type: &str, body: &[u8], field: &str) -> Option<Part>
                     // in `request.POST` nor in `request.FILES`.
                     continue;
                 }
+                // `MultiPartParser` passes the part's `content-type` header's
+                // main value (or "" when absent) to the uploaded file
+                // (`django/http/multipartparser.py:274-279`).
+                let content_type = header(headers, "content-type")
+                    .map(|value| {
+                        value
+                            .split(';')
+                            .next()
+                            .unwrap_or_default()
+                            .trim()
+                            .to_owned()
+                    })
+                    .unwrap_or_default();
                 file = Some(Part::File {
                     size: content.len(),
+                    content_type,
                 });
             }
             None => text = true,
@@ -600,7 +628,10 @@ mod tests {
         );
         let content_type = "multipart/form-data; boundary=B";
         match multipart_field(content_type, body.as_bytes(), "asset") {
-            Some(Part::File { size }) => assert_eq!(size, "hello".len()),
+            Some(Part::File { size, content_type }) => {
+                assert_eq!(size, "hello".len());
+                assert_eq!(content_type, "text/plain");
+            }
             _ => panic!("the asset part must be a file"),
         }
         assert!(matches!(
@@ -633,7 +664,7 @@ mod tests {
             "--B--\r\n"
         );
         match multipart_field(content_type, mixed.as_bytes(), "asset") {
-            Some(Part::File { size }) => assert_eq!(size, 3),
+            Some(Part::File { size, .. }) => assert_eq!(size, 3),
             _ => panic!("the file part must win over the text part"),
         }
         // Two file parts: `MultiValueDict.__getitem__` returns the last.
@@ -643,7 +674,7 @@ mod tests {
             "--B--\r\n"
         );
         match multipart_field(content_type, two.as_bytes(), "asset") {
-            Some(Part::File { size }) => assert_eq!(size, 5),
+            Some(Part::File { size, .. }) => assert_eq!(size, 5),
             _ => panic!("the last file part wins"),
         }
     }

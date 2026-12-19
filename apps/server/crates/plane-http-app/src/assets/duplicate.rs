@@ -32,9 +32,13 @@
 //!    A falsy id keeps the source's own project;
 //! 8. `sanitize_filename(attributes.get("name")) or "unnamed"`, then
 //!    `<workspace.id>/<uuid4().hex>-<name>`;
-//! 9. the INSERT (`created_by_id = request.user.id`, `updated_by` NULL,
+//! 9. `entity_id_fields = get_entity_id_field(...)` with `project_id` popped,
+//!    then `can_bind_asset(user, workspace.id, entity_id_fields, project_id)`:
+//!    a non-bindable target is 400 `{"error": "Invalid entity type or entity
+//!    id"}` before the INSERT (`v2.py:1073-1080`);
+//!    The INSERT (`created_by_id = request.user.id`, `updated_by` NULL,
 //!    `size = source.size`, `storage_metadata = source.storage_metadata`, the
-//!    entity FK from `get_entity_id_field` with `project_id` removed);
+//!    entity FK from `entity_id_fields`);
 //! 10. `storage.copy_object(source.asset, destination_key)` — a `ClientError`
 //!     is logged and swallowed (`storage.py:171-183`), a transport error is
 //!     uncaught and becomes a 500;
@@ -43,12 +47,14 @@
 //!
 //! ## The throttle
 //!
-//! `throttle_classes = [AssetRateThrottle]` (`v2.py:841`) replaces DRF's
-//! default `AnonRateThrottle`: scope `asset_id`, key
-//! `throttle_asset_<asset_id>`, 5/minute, shared by every user
-//! (`plane/throttles/asset.py:8-15`, `plane/settings/common.py:142-145`). The
-//! runtime applies it from `routes.json` before the handler, so the 429 body is
-//! the authentication adapter's and no statement here is involved.
+//! `throttle_classes = [AssetRateThrottle, AssetUserRateThrottle]`
+//! (`v2.py:982`) replaces DRF's default `AnonRateThrottle`: `AssetRateThrottle`
+//! (scope `asset_id`, `throttle_asset_<user pk>_<asset_id>`, 5/minute) and
+//! `AssetUserRateThrottle` (scope `asset_user`, `throttle_asset_user_<user pk>`
+//! for authenticated POSTs, 60/minute), both per user
+//! (`plane/throttles/asset.py:8-28`, `plane/settings/common.py:142-146`). The
+//! runtime applies them from `routes.json` before the handler, so the 429 body
+//! is the authentication adapter's and no statement here is involved.
 
 use plane_core::error::APPLICATION_JSON;
 use plane_db::JsonText;
@@ -158,8 +164,22 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         let destination_key = format!("{}/{}-{}", workspace.id, Uuid::new_v4().simple(), name);
 
         // `entity_id_fields = self.get_entity_id_field(entity_type, entity_id)`
-        // then `entity_id_fields.pop("project_id", None)` (`v2.py:934-936`).
+        // then `entity_id_fields.pop("project_id", None)` (`v2.py:1073-1075`).
+        // The resulting dict is empty for a workspace logo, a draft and a
+        // project cover (whose project id is passed explicitly below).
         let entity_column = duplicate_entity_column(entity_type);
+        if !support::can_bind_asset(
+            client,
+            user,
+            workspace.id,
+            entity_column,
+            entity_column.map(|_| &entity_id),
+            project_id,
+        )
+        .await?
+        {
+            return invalid_entity_type();
+        }
         let entity_value = if entity_column.is_some() {
             fk_uuid(&entity_id)?
         } else {
@@ -228,16 +248,16 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
     })
 }
 
-/// `get_entity_id_field` of `DuplicateAssetEndpoint` (`v2.py:843-874`).
+/// The surviving entry of `DuplicateAssetEndpoint.get_entity_id_field`
+/// (`v2.py:984-1013`) after `entity_id_fields.pop("project_id", None)`
+/// (`v2.py:1075`): the FK column to assign, or `None` for an empty dict.
 ///
-/// Unlike `ProjectAssetEndpoint`'s copy it has **no**
-/// `DRAFT_ISSUE_DESCRIPTION` entry, so a draft-description copy is created with
-/// no FK at all. `PROJECT_COVER` maps to `project_id`, which the caller removes
-/// before the INSERT because `project_id=` is passed explicitly.
+/// A workspace logo has no entity field (its workspace is the URL workspace),
+/// a project cover's `project_id` is popped (the explicit project id is used),
+/// and there is no `DRAFT_ISSUE_DESCRIPTION` entry, so all three copies are
+/// created without an entity FK beyond the explicit project/workspace.
 fn duplicate_entity_column(entity_type: &str) -> Option<&'static str> {
     match entity_type {
-        "WORKSPACE_LOGO" => Some("workspace_id"),
-        "PROJECT_COVER" => Some("project_id"),
         "USER_AVATAR" | "USER_COVER" => Some("user_id"),
         "ISSUE_ATTACHMENT" | "ISSUE_DESCRIPTION" => Some("issue_id"),
         "PAGE_DESCRIPTION" => Some("page_id"),
@@ -364,9 +384,10 @@ fn request_info<'a>(ctx: &'a ViewCtx<'a>) -> RequestInfo<'a> {
 mod tests {
     use super::*;
 
-    /// The duplicate's `get_entity_id_field` (`v2.py:843-874`) versus the
-    /// `ProjectAssetEndpoint` one (`v2.py:587-614`): only the draft-description
-    /// entry is missing, so a draft copy is unattached.
+    /// The duplicate's `get_entity_id_field` (`v2.py:984-1013`) plus the
+    /// `pop("project_id")` (`:1075`) versus the `ProjectAssetEndpoint` one
+    /// (`v2.py:703-728`): draft descriptions, workspace logos and project
+    /// covers leave no entity column.
     #[test]
     fn the_entity_column_map_has_no_draft_description() {
         assert_eq!(
@@ -380,7 +401,13 @@ mod tests {
             "the project upload helper does"
         );
         for entity_type in ENTITY_TYPES {
-            if entity_type == "DRAFT_ISSUE_DESCRIPTION" || entity_type == "DRAFT_ISSUE_ATTACHMENT" {
+            if matches!(
+                entity_type,
+                "DRAFT_ISSUE_DESCRIPTION"
+                    | "DRAFT_ISSUE_ATTACHMENT"
+                    | "WORKSPACE_LOGO"
+                    | "PROJECT_COVER"
+            ) {
                 assert_eq!(duplicate_entity_column(entity_type), None, "{entity_type}");
             } else {
                 assert!(
@@ -389,6 +416,11 @@ mod tests {
                 );
             }
         }
+        // The workspace upload maps a workspace logo to no entity field either.
+        assert_eq!(
+            super::super::workspace_write::entity_id_column("WORKSPACE_LOGO", false),
+            None
+        );
     }
 
     /// The copy's `attributes` keeps only name/type/size, in Python dict order,

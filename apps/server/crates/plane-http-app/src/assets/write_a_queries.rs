@@ -176,20 +176,7 @@ plane_query! {
     ///
     /// Bind order: `$1` asset ids, `$2` workspace slug, `$3` `created_by_id`,
     /// `$4` project id.
-    FILE_ASSETS_FOR_BULK = "assets_write_a_file_assets_for_bulk",
-    "SELECT fa.\"created_at\", fa.\"updated_at\", fa.\"created_by_id\", \
-     fa.\"updated_by_id\", fa.\"deleted_at\", fa.\"id\", fa.\"attributes\", \
-     fa.\"asset\", fa.\"user_id\", fa.\"workspace_id\", fa.\"draft_issue_id\", \
-     fa.\"project_id\", fa.\"issue_id\", fa.\"comment_id\", fa.\"page_id\", \
-     fa.\"entity_type\", fa.\"entity_identifier\", fa.\"is_deleted\", \
-     fa.\"is_archived\", fa.\"external_id\", fa.\"external_source\", fa.\"size\", \
-     fa.\"is_uploaded\", fa.\"storage_metadata\" \
-     FROM file_assets fa \
-     INNER JOIN workspaces w ON (fa.\"workspace_id\" = w.\"id\") \
-     WHERE fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($1) \
-       AND w.\"slug\" = $2 AND fa.\"created_by_id\" = $3 \
-       AND (fa.\"project_id\" = $4 OR fa.\"project_id\" IS NULL) \
-     ORDER BY fa.\"created_at\" DESC",
+    FILE_ASSETS_FOR_BULK = "assets_write_a_file_assets_for_bulk", "SELECT fa.\"created_at\", fa.\"updated_at\", fa.\"created_by_id\", fa.\"updated_by_id\", fa.\"deleted_at\", fa.\"id\", fa.\"attributes\", fa.\"asset\", fa.\"user_id\", fa.\"workspace_id\", fa.\"draft_issue_id\", fa.\"project_id\", fa.\"issue_id\", fa.\"comment_id\", fa.\"page_id\", fa.\"entity_type\", fa.\"entity_identifier\", fa.\"is_deleted\", fa.\"is_archived\", fa.\"external_id\", fa.\"external_source\", fa.\"size\", fa.\"is_uploaded\", fa.\"storage_metadata\" FROM file_assets fa INNER JOIN workspaces w ON (fa.\"workspace_id\" = w.\"id\") WHERE fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($1) AND w.\"slug\" = $2 AND fa.\"created_by_id\" = $3 AND (fa.\"project_id\" = $4 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $4)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $4)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $4)) ) ORDER BY fa.\"created_at\" DESC",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),
@@ -229,13 +216,7 @@ plane_query! {
     ///
     /// Bind order: `$1` project id, `$2` asset ids, `$3` workspace slug, `$4`
     /// `created_by_id`, `$5` the filter's project id.
-    FILE_ASSETS_SET_PROJECT = "assets_write_a_file_assets_set_project",
-    "UPDATE file_assets fa \
-     SET project_id = $1 \
-     FROM workspaces w \
-     WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL \
-       AND fa.\"id\" = ANY($2) AND w.\"slug\" = $3 AND fa.\"created_by_id\" = $4 \
-       AND (fa.\"project_id\" = $5 OR fa.\"project_id\" IS NULL)",
+    FILE_ASSETS_SET_PROJECT = "assets_write_a_file_assets_set_project", "UPDATE file_assets fa SET project_id = $1 FROM workspaces w WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($2) AND w.\"slug\" = $3 AND fa.\"created_by_id\" = $4 AND (fa.\"project_id\" = $5 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $5)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $5)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $5)) )",
     []
 }
 
@@ -247,13 +228,7 @@ plane_query! {
     ///
     /// Bind order: `$1` issue id, `$2` project id, `$3` asset ids, `$4`
     /// workspace slug, `$5` `created_by_id`, `$6` the filter's project id.
-    FILE_ASSETS_SET_ISSUE_PROJECT = "assets_write_a_file_assets_set_issue_project",
-    "UPDATE file_assets fa \
-     SET issue_id = $1, project_id = $2 \
-     FROM workspaces w \
-     WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL \
-       AND fa.\"id\" = ANY($3) AND w.\"slug\" = $4 AND fa.\"created_by_id\" = $5 \
-       AND (fa.\"project_id\" = $6 OR fa.\"project_id\" IS NULL)",
+    FILE_ASSETS_SET_ISSUE_PROJECT = "assets_write_a_file_assets_set_issue_project", "UPDATE file_assets fa SET issue_id = $1, project_id = $2 FROM workspaces w WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($3) AND w.\"slug\" = $4 AND fa.\"created_by_id\" = $5 AND (fa.\"project_id\" = $6 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $6)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $6)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $6)) )",
     []
 }
 
@@ -264,13 +239,7 @@ plane_query! {
     ///
     /// Bind order: `$1` comment id, `$2` asset ids, `$3` workspace slug, `$4`
     /// `created_by_id`, `$5` the filter's project id.
-    FILE_ASSETS_SET_COMMENT = "assets_write_a_file_assets_set_comment",
-    "UPDATE file_assets fa \
-     SET comment_id = $1 \
-     FROM workspaces w \
-     WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL \
-       AND fa.\"id\" = ANY($2) AND w.\"slug\" = $3 AND fa.\"created_by_id\" = $4 \
-       AND (fa.\"project_id\" = $5 OR fa.\"project_id\" IS NULL)",
+    FILE_ASSETS_SET_COMMENT = "assets_write_a_file_assets_set_comment", "UPDATE file_assets fa SET comment_id = $1, project_id = $2 FROM workspaces w WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($3) AND w.\"slug\" = $4 AND fa.\"created_by_id\" = $5 AND (fa.\"project_id\" = $6 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $6)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $6)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $6)) )",
     []
 }
 
@@ -280,13 +249,7 @@ plane_query! {
     ///
     /// Bind order: `$1` page id, `$2` asset ids, `$3` workspace slug, `$4`
     /// `created_by_id`, `$5` the filter's project id.
-    FILE_ASSETS_SET_PAGE = "assets_write_a_file_assets_set_page",
-    "UPDATE file_assets fa \
-     SET page_id = $1 \
-     FROM workspaces w \
-     WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL \
-       AND fa.\"id\" = ANY($2) AND w.\"slug\" = $3 AND fa.\"created_by_id\" = $4 \
-       AND (fa.\"project_id\" = $5 OR fa.\"project_id\" IS NULL)",
+    FILE_ASSETS_SET_PAGE = "assets_write_a_file_assets_set_page", "UPDATE file_assets fa SET page_id = $1, project_id = $2 FROM workspaces w WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($3) AND w.\"slug\" = $4 AND fa.\"created_by_id\" = $5 AND (fa.\"project_id\" = $6 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $6)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $6)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $6)) )",
     []
 }
 
@@ -296,13 +259,7 @@ plane_query! {
     ///
     /// Bind order: `$1` draft issue id, `$2` asset ids, `$3` workspace slug,
     /// `$4` `created_by_id`, `$5` the filter's project id.
-    FILE_ASSETS_SET_DRAFT_ISSUE = "assets_write_a_file_assets_set_draft_issue",
-    "UPDATE file_assets fa \
-     SET draft_issue_id = $1 \
-     FROM workspaces w \
-     WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL \
-       AND fa.\"id\" = ANY($2) AND w.\"slug\" = $3 AND fa.\"created_by_id\" = $4 \
-       AND (fa.\"project_id\" = $5 OR fa.\"project_id\" IS NULL)",
+    FILE_ASSETS_SET_DRAFT_ISSUE = "assets_write_a_file_assets_set_draft_issue", "UPDATE file_assets fa SET draft_issue_id = $1, project_id = $2 FROM workspaces w WHERE fa.\"workspace_id\" = w.\"id\" AND fa.\"deleted_at\" IS NULL AND fa.\"id\" = ANY($3) AND w.\"slug\" = $4 AND fa.\"created_by_id\" = $5 AND (fa.\"project_id\" = $6 OR fa.\"project_id\" IS NULL) AND ( (fa.\"issue_id\" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.\"id\" = fa.\"issue_id\" AND i.\"project_id\" = $6)) AND (fa.\"comment_id\" IS NULL OR EXISTS (SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" AND c.\"project_id\" = $6)) AND (fa.\"page_id\" IS NULL OR NOT EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL) OR EXISTS (SELECT 1 FROM project_pages pp WHERE pp.\"page_id\" = fa.\"page_id\" AND pp.\"deleted_at\" IS NULL AND pp.\"project_id\" = $6)) )",
     []
 }
 

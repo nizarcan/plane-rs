@@ -39,7 +39,7 @@
 //! like `ViewCtx::cache()` and `ViewCtx::celery()`, and every future storage
 //! route would otherwise repeat this.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use deadpool_postgres::Client;
@@ -57,7 +57,9 @@ use plane_serializers::{DrfError, DrfSerialize, DrfWriter, PgJson, RenderCtx};
 use plane_storage::{PresignGet, PresignedPost, RequestInfo, Storage};
 use uuid::Uuid;
 
+use super::workspace_write::fk_uuid;
 use crate::common::asset_url::file_asset_url;
+use crate::generated::attachment_mime_types::ATTACHMENT_MIME_TYPES;
 
 use super::queries;
 
@@ -136,34 +138,122 @@ pub fn sanitize_filename(filename: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// `can_modify_asset(user, asset)` (`plane/app/views/asset/v2.py:31-67`): the
-/// whole authorisation rule of the asset writes, shared by the v1 and v2
-/// route sets.
+/// `validate_uploaded_file(file)` (`plane/app/serializers/asset.py:9-22`),
+/// shared by the legacy multipart serializers (`FileAssetSerializer` and the
+/// app `IssueAttachmentSerializer`).
 ///
-/// Two role lookups, in the Python's order:
-///
-/// 1. `WorkspaceMember.objects.filter(member=user, workspace_id=…,
-///    is_active=True).values_list("role", flat=True).first()` — the exact
-///    statement of `plane_permissions::queries::WORKSPACE_MEMBER_ROLE_BY_ID`
-///    (the model orders `-created_at`, which is that statement's `ORDER BY`).
-/// 2. only when `asset.project_id` is set:
-///    `ProjectMember.objects.filter(member=user, workspace_id=…,
-///    project_id=…, is_active=True).values_list("role").first()` — the
-///    `workspace_id` variant of `PROJECT_MEMBER_ROLE`.
-///
-/// Both `.first()` calls are `Option<i16>`: no row is `None`, and `None` never
-/// equals a role.
-///
-/// The decision itself is [`decide`], a pure function, so every branch is
-/// unit-tested without a database.
+/// The object is stored under the content type the client declares, so that
+/// type must be present and in `settings.ATTACHMENT_MIME_TYPES`; a declared
+/// size over `FILE_SIZE_LIMIT` is rejected too. The Python raises the first
+/// error only (`validate_uploaded_file` returns early), and DRF renders the
+/// message as a list under the field name.
 ///
 /// # Errors
 ///
-/// A database failure from either lookup.
-#[allow(
-    dead_code,
-    reason = "the assets write sets (plans/ASSETS.md A/B/C) call it; P0 lands it first"
-)]
+/// `"Invalid file type."` or `"File too large."` — the exact DRF messages.
+pub fn validate_uploaded_file(
+    content_type: Option<&str>,
+    size: i64,
+    size_limit: i64,
+) -> Result<(), &'static str> {
+    let content_type = content_type.unwrap_or("");
+    if !ATTACHMENT_MIME_TYPES.contains(&content_type) {
+        return Err("Invalid file type.");
+    }
+    if size > size_limit {
+        return Err("File too large.");
+    }
+    Ok(())
+}
+
+/// Python truthiness for a parsed request/body value (`bool(value)`), used by
+/// the binding checks whose `if not entity_id` is Python falsiness rather than
+/// `is None`.
+pub fn truthy_json(value: &Json) -> bool {
+    match value {
+        Json::Null => false,
+        Json::Bool(value) => *value,
+        Json::Int(value) => value.to_decimal_string() != "0",
+        Json::Float(value) => *value != 0.0,
+        Json::Str(value) => value.as_str().is_none_or(|text| !text.is_empty()),
+        Json::List(items) => !items.is_empty(),
+        Json::Dict(map) => !map.is_empty(),
+    }
+}
+
+/// Whether the asset is a draft asset: `asset.draft_issue_id` is set or its
+/// entity type is one of the two draft kinds
+/// (`plane/app/views/asset/v2.py:74-78`, `plane/db/models/asset.py:126-130`).
+pub fn asset_is_draft(asset: &FileAsset) -> bool {
+    asset.draft_issue_id.is_some()
+        || matches!(
+            asset.entity_type.as_deref(),
+            Some("DRAFT_ISSUE_ATTACHMENT" | "DRAFT_ISSUE_DESCRIPTION")
+        )
+}
+
+/// `get_owning_project_ids(asset)` (`plane/app/views/asset/v2.py:44-53`): the
+/// projects that own an asset without `project_id`, through its bound issue,
+/// comment or page. All three lookups use `all_objects`, so soft-deleted rows
+/// still count (the page links are the complete set of links).
+async fn get_owning_project_ids(
+    client: &Client,
+    asset: &FileAsset,
+) -> Result<Vec<Uuid>, ViewError> {
+    let mut ids: HashSet<Uuid> = HashSet::new();
+    if let Some(issue_id) = asset.issue_id {
+        let statement = client
+            .prepare_cached(queries::ISSUE_ANY_STATE_PROJECT_ID_BY_PK.sql)
+            .await?;
+        if let Some(row) = client.query_opt(&statement, &[&issue_id]).await? {
+            ids.insert(row.try_get::<_, Uuid>(0)?);
+        }
+    }
+    if let Some(comment_id) = asset.comment_id {
+        let statement = client
+            .prepare_cached(queries::COMMENT_ANY_STATE_PROJECT_ID_BY_PK.sql)
+            .await?;
+        if let Some(row) = client.query_opt(&statement, &[&comment_id]).await? {
+            ids.insert(row.try_get::<_, Uuid>(0)?);
+        }
+    }
+    if let Some(page_id) = asset.page_id {
+        let statement = client
+            .prepare_cached(queries::PROJECT_PAGE_ANY_STATE_PROJECT_IDS_BY_PAGE.sql)
+            .await?;
+        for row in client.query(&statement, &[&page_id]).await? {
+            ids.insert(row.try_get::<_, Uuid>(0)?);
+        }
+    }
+    let mut ids: Vec<Uuid> = ids.into_iter().collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// `can_modify_asset(user, asset)` (`plane/app/views/asset/v2.py:56-100`): the
+/// whole authorisation rule of the asset writes, shared by the v1 and v2
+/// route sets.
+///
+/// The order matters and is the target's:
+///
+/// 1. the workspace membership role (only used by the workspace-level and
+///    draft branches);
+/// 2. `WORKSPACE_LOGO` needs a workspace admin;
+/// 3. a draft asset (`draft_issue_id` or a draft entity type) is its creator's
+///    alone;
+/// 4. the owning project set is `[asset.project_id]` or, for legacy rows
+///    without one, [`get_owning_project_ids`]; when non-empty the role is
+///    `max(project role)` across active memberships in that workspace (no row
+///    is `None`) and a workspace admin is promoted to admin only when they
+///    have a membership row; a `PROJECT_COVER` then needs project admin;
+/// 5. otherwise the uploader with a role, attachment admins, or MEMBER/ADMIN.
+///
+/// The decision itself is [`decide_asset`], a pure function, so every branch
+/// is unit-tested without a database.
+///
+/// # Errors
+///
+/// A database failure from any lookup.
 pub async fn can_modify_asset(
     client: &Client,
     user_id: Uuid,
@@ -185,42 +275,68 @@ pub async fn can_modify_asset(
         None => None,
     };
 
-    let mut project_role = None;
-    if let Some(project_id) = asset.project_id {
+    let entity_type = asset.entity_type.as_deref();
+    let is_draft = asset_is_draft(asset);
+    if entity_type == Some("WORKSPACE_LOGO") || is_draft {
+        return Ok(decide_asset(
+            workspace_role,
+            false,
+            None,
+            entity_type,
+            asset.created_by_id == Some(user_id),
+            is_draft,
+        ));
+    }
+
+    let project_ids = match asset.project_id {
+        Some(project_id) => vec![project_id],
+        None => get_owning_project_ids(client, asset).await?,
+    };
+    let mut project_role: Option<i16> = None;
+    if !project_ids.is_empty() {
         let statement = client
             .prepare_cached(queries::PROJECT_MEMBER_ROLE_BY_IDS.sql)
             .await?;
-        let row = client
-            .query_opt(&statement, &[&user_id, &project_id, &asset.workspace_id])
+        let rows = client
+            .query(&statement, &[&user_id, &project_ids, &asset.workspace_id])
             .await?;
-        project_role = row.map(|row| row.get(0));
+        for row in &rows {
+            let role: i16 = row.try_get(0)?;
+            project_role = Some(project_role.map_or(role, |current| current.max(role)));
+        }
     }
 
-    Ok(decide(
+    Ok(decide_asset(
         workspace_role,
-        asset.project_id.is_some(),
+        !project_ids.is_empty(),
         project_role,
-        asset.entity_type.as_deref(),
+        entity_type,
         asset.created_by_id == Some(user_id),
+        false,
     ))
 }
 
-/// The pure half of [`can_modify_asset`], line by line (`v2.py:45-67`).
+/// The pure half of [`can_modify_asset`], line by line (`v2.py:65-100`).
 ///
-/// `has_project` is `asset.project_id is not None`: when it is true the Python
-/// **replaces** `role` with the project lookup even when that returns `None`,
-/// so a workspace role only survives on a workspace-level asset. `project_role`
-/// is only meaningful then.
-fn decide(
+/// `has_project` is whether the owning project id set is non-empty: when it is
+/// true the Python **replaces** `role` with the `max` project lookup even when
+/// that lookup has no rows, so a workspace role only survives on a
+/// workspace-level asset. `project_role` is that maximum and is only
+/// meaningful then.
+fn decide_asset(
     workspace_role: Option<i16>,
     has_project: bool,
     project_role: Option<i16>,
     entity_type: Option<&str>,
     is_uploader: bool,
+    is_draft: bool,
 ) -> bool {
     let admin = Some(Role::Admin.value());
     if entity_type == Some("WORKSPACE_LOGO") {
         return workspace_role == admin;
+    }
+    if is_draft {
+        return is_uploader;
     }
 
     let mut role = workspace_role;
@@ -243,6 +359,228 @@ fn decide(
         return role == admin;
     }
     matches!(role, Some(value) if value == Role::Admin.value() || value == Role::Member.value())
+}
+
+/// Test-facing wrapper of [`decide_asset`] for the non-draft branch.
+#[cfg(test)]
+fn decide(
+    workspace_role: Option<i16>,
+    has_project: bool,
+    project_role: Option<i16>,
+    entity_type: Option<&str>,
+    is_uploader: bool,
+) -> bool {
+    decide_asset(
+        workspace_role,
+        has_project,
+        project_role,
+        entity_type,
+        is_uploader,
+        false,
+    )
+}
+
+/// `can_bind_asset(user, workspace_id, entity_id_field, project_id=None)`
+/// (`plane/app/views/asset/v2.py:103-142`): whether an asset may be bound to
+/// the object in `entity_id_field`, as returned by `get_entity_id_field`.
+///
+/// `field` is the dict key (`project_id`, `user_id`, `issue_id`, `comment_id`,
+/// `page_id`, `draft_issue_id`) and `entity_id` its raw request value; `None`
+/// is the empty dict. An empty/falsy identifier leaves the asset unbound.
+/// Issue, comment and page targets must belong to the workspace and to
+/// `project_id` or, without one, to a project the user is an active member of
+/// (the relation joins carry to `project_members` without its soft-delete
+/// manager, matching Django); a draft must be the user's own; a user asset can
+/// only bind to the user. Issue and comment targets additionally refuse a
+/// restricted guest unless they created the issue (`issue_hidden_from_guest_user`).
+///
+/// # Errors
+///
+/// A database failure, or Django's `ValidationError` (`ViewError::Validation`)
+/// when a UUID field receives a value `UUIDField.to_python` rejects.
+pub async fn can_bind_asset(
+    client: &Client,
+    user_id: Uuid,
+    workspace_id: Uuid,
+    field: Option<&str>,
+    entity_id: Option<&Json>,
+    project_id: Option<Uuid>,
+) -> Result<bool, ViewError> {
+    let (Some(field), Some(entity_id)) = (field, entity_id) else {
+        return Ok(true);
+    };
+    if !truthy_json(entity_id) {
+        return Ok(true);
+    }
+    if field == "user_id" {
+        let expected = user_id.to_string();
+        return Ok(entity_id.as_str() == Some(expected.as_str()));
+    }
+    let Some(entity_uuid) = fk_uuid(entity_id)? else {
+        // Only Django's empty-value forms produce `None`, and those are falsy
+        // above; a truthy form that still yields none is not bindable.
+        return Ok(false);
+    };
+    if field == "draft_issue_id" {
+        let statement = client
+            .prepare_cached(queries::DRAFT_ISSUE_BINDABLE.sql)
+            .await?;
+        let row = client
+            .query_one(&statement, &[&entity_uuid, &workspace_id, &user_id])
+            .await?;
+        return Ok(row.try_get::<_, bool>(0)?);
+    }
+    if !matches!(field, "issue_id" | "comment_id" | "page_id") {
+        return Ok(true);
+    }
+
+    let exists = match (field, project_id) {
+        ("issue_id", Some(project_id)) => {
+            query_exists(
+                client,
+                queries::ISSUE_BINDABLE_IN_PROJECT.sql,
+                &[&entity_uuid, &workspace_id, &project_id],
+            )
+            .await?
+        }
+        ("issue_id", None) => {
+            query_exists(
+                client,
+                queries::ISSUE_BINDABLE_FOR_MEMBER.sql,
+                &[&entity_uuid, &workspace_id, &user_id],
+            )
+            .await?
+        }
+        ("comment_id", Some(project_id)) => {
+            query_exists(
+                client,
+                queries::COMMENT_BINDABLE_IN_PROJECT.sql,
+                &[&entity_uuid, &workspace_id, &project_id],
+            )
+            .await?
+        }
+        ("comment_id", None) => {
+            query_exists(
+                client,
+                queries::COMMENT_BINDABLE_FOR_MEMBER.sql,
+                &[&entity_uuid, &workspace_id, &user_id],
+            )
+            .await?
+        }
+        ("page_id", Some(project_id)) => {
+            query_exists(
+                client,
+                queries::PAGE_BINDABLE_IN_PROJECT.sql,
+                &[&entity_uuid, &workspace_id, &project_id],
+            )
+            .await?
+        }
+        ("page_id", None) => {
+            query_exists(
+                client,
+                queries::PAGE_BINDABLE_FOR_MEMBER.sql,
+                &[&entity_uuid, &workspace_id, &user_id],
+            )
+            .await?
+        }
+        _ => false,
+    };
+    if !exists {
+        return Ok(false);
+    }
+
+    // A restricted guest may only bind to issues they created, as on the
+    // attachment endpoints (`v2.py:134-142`).
+    if field == "issue_id" || field == "comment_id" {
+        return bind_restricted_guest(client, user_id, field, entity_uuid).await;
+    }
+    Ok(true)
+}
+
+async fn query_exists(
+    client: &Client,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<bool, ViewError> {
+    let statement = client.prepare_cached(sql).await?;
+    let row = client.query_one(&statement, params).await?;
+    Ok(row.try_get::<_, bool>(0)?)
+}
+
+/// The restricted-guest half of [`can_bind_asset`] (`v2.py:134-142`).
+async fn bind_restricted_guest(
+    client: &Client,
+    user_id: Uuid,
+    field: &str,
+    entity_id: Uuid,
+) -> Result<bool, ViewError> {
+    let (issue_id, project_id) = if field == "issue_id" {
+        let statement = client
+            .prepare_cached(queries::ISSUE_BIND_TARGET.sql)
+            .await?;
+        let Some(row) = client.query_opt(&statement, &[&entity_id]).await? else {
+            return Ok(false);
+        };
+        (row.try_get::<_, Uuid>(0)?, row.try_get::<_, Uuid>(1)?)
+    } else {
+        let statement = client
+            .prepare_cached(queries::COMMENT_BIND_TARGET.sql)
+            .await?;
+        let Some(row) = client.query_opt(&statement, &[&entity_id]).await? else {
+            return Ok(false);
+        };
+        (row.try_get::<_, Uuid>(0)?, row.try_get::<_, Uuid>(1)?)
+    };
+    let hidden = plane_permissions::issue_hidden_from_guest_user(
+        client, user_id, project_id, issue_id, None,
+    )
+    .await?;
+    Ok(!hidden)
+}
+
+/// `get_entity_project_id(user, entity_id_field)` (`v2.py:145-168`): the
+/// project that owns the issue, comment or page in `entity_id_field`, or
+/// `None`.
+///
+/// A page linked to several projects resolves to the newest link the user is
+/// an active member of (the link `can_bind_asset` authorised). Issue and
+/// comment lookups use their soft-deletion managers.
+///
+/// # Errors
+///
+/// A database failure, or a UUID validation error.
+pub async fn get_entity_project_id(
+    client: &Client,
+    user_id: Uuid,
+    field: Option<&str>,
+    entity_id: Option<&Json>,
+) -> Result<Option<Uuid>, ViewError> {
+    let (Some(field), Some(entity_id)) = (field, entity_id) else {
+        return Ok(None);
+    };
+    if !truthy_json(entity_id) {
+        return Ok(None);
+    }
+    if !matches!(field, "issue_id" | "comment_id" | "page_id") {
+        return Ok(None);
+    }
+    let Some(entity_uuid) = fk_uuid(entity_id)? else {
+        return Ok(None);
+    };
+    let (sql, params): (&str, Vec<&(dyn tokio_postgres::types::ToSql + Sync)>) = match field {
+        "issue_id" => (queries::ISSUE_OWNING_PROJECT_ID.sql, vec![&entity_uuid]),
+        "comment_id" => (queries::COMMENT_OWNING_PROJECT_ID.sql, vec![&entity_uuid]),
+        _ => (
+            queries::PAGE_OWNING_PROJECT_ID.sql,
+            vec![&entity_uuid, &user_id],
+        ),
+    };
+    let statement = client.prepare_cached(sql).await?;
+    let row = client.query_opt(&statement, &params).await?;
+    match row {
+        Some(row) => Ok(Some(row.try_get::<_, Uuid>(0)?)),
+        None => Ok(None),
+    }
 }
 
 /// The `attributes` members the asset views read.
@@ -531,53 +869,144 @@ pub(crate) fn issue_attachment_serializer<'a>(
     }
 }
 
-/// The three outcomes of `is_project_accessible_to`'s restricted-guest branch.
-enum Restricted {
-    /// Not a restricted guest, no project, or no issue binding: reachable.
-    Reachable,
-    /// The asset belongs to this issue, whose ownership decides.
-    Issue(Uuid),
-    /// The asset belongs to a comment; the comment's issue decides.
-    Comment(Uuid),
-}
-
 /// `FileAsset.is_project_accessible_to(user)` for a whole result set
-/// (`plane/db/models/asset.py:106-146`).
+/// (`plane/db/models/asset.py:107-180`).
 ///
 /// Django calls this per asset inside a list comprehension
-/// (`plane/app/views/asset/base.py:30`), so its membership and issue lookups are
-/// N+1. Here the membership lookup is one statement for the whole page and the
-/// issue-ownership lookup one more, while the single-asset routes keep the same
-/// two round trips Django makes.
+/// (`plane/app/views/asset/base.py:30`), so its owner joins and membership
+/// lookup are N+1. Here the owner joins are three batched statements and the
+/// membership lookup one more, while a single-asset route gets the same
+/// outcome.
+///
+/// The target's rules:
+///
+/// * a draft asset (`draft_issue_id` or one of the two draft types) is only
+///   reachable by its creator;
+/// * the owning project is `project_id`, else the project of the bound issue,
+///   comment or page (the page subquery uses `ProjectPage.objects`, live links
+///   only, newest first);
+/// * a project with no derived owner is workspace-level → reachable;
+/// * otherwise active membership in the asset's workspace and that project is
+///   required, and a restricted guest (GUEST with `guest_view_all_features`
+///   off) only reaches assets of issues they created, comments on those issues,
+///   and the project cover — pages and the rest are refused.
 pub async fn accessible_assets(
     client: &Client,
     user_id: Uuid,
     assets: &[FileAsset],
 ) -> Result<Vec<bool>, ViewError> {
     let mut accessible = vec![true; assets.len()];
-    let mut restricted: Vec<(usize, Restricted)> = Vec::new();
+    let drafts: Vec<bool> = assets.iter().map(asset_is_draft).collect();
+    for (index, asset) in assets.iter().enumerate() {
+        if drafts[index] {
+            accessible[index] = asset.created_by_id == Some(user_id);
+        }
+    }
 
-    let scoped: Vec<usize> = (0..assets.len())
-        .filter(|&index| assets[index].project_id.is_some())
+    // The owner joins for the non-draft rows. `issues` and `issue_comments`
+    // are joined without their soft-deletion managers, exactly like the ORM's
+    // `values("issue__…")` joins.
+    let mut issue_ids: Vec<Uuid> = assets
+        .iter()
+        .zip(&drafts)
+        .filter(|(_, is_draft)| !**is_draft)
+        .filter_map(|(asset, _)| asset.issue_id)
         .collect();
-    if scoped.is_empty() {
+    issue_ids.sort_unstable();
+    issue_ids.dedup();
+    let mut issues: HashMap<Uuid, (Uuid, Option<Uuid>)> = HashMap::new();
+    if !issue_ids.is_empty() {
+        let statement = client
+            .prepare_cached(queries::ISSUE_OWNERS_FOR_ASSETS.sql)
+            .await?;
+        for row in client.query(&statement, &[&issue_ids]).await? {
+            issues.insert(row.try_get(0)?, (row.try_get(1)?, row.try_get(2)?));
+        }
+    }
+
+    let mut comment_ids: Vec<Uuid> = assets
+        .iter()
+        .zip(&drafts)
+        .filter(|(_, is_draft)| !**is_draft)
+        .filter_map(|(asset, _)| asset.comment_id)
+        .collect();
+    comment_ids.sort_unstable();
+    comment_ids.dedup();
+    let mut comments: HashMap<Uuid, (Uuid, Option<Uuid>)> = HashMap::new();
+    if !comment_ids.is_empty() {
+        let statement = client
+            .prepare_cached(queries::COMMENT_OWNERS_FOR_ASSETS.sql)
+            .await?;
+        for row in client.query(&statement, &[&comment_ids]).await? {
+            comments.insert(row.try_get(0)?, (row.try_get(1)?, row.try_get(2)?));
+        }
+    }
+
+    let mut page_ids: Vec<Uuid> = assets
+        .iter()
+        .zip(&drafts)
+        .filter(|(_, is_draft)| !**is_draft)
+        .filter_map(|(asset, _)| asset.page_id)
+        .collect();
+    page_ids.sort_unstable();
+    page_ids.dedup();
+    let mut pages: HashMap<Uuid, Uuid> = HashMap::new();
+    if !page_ids.is_empty() {
+        let statement = client
+            .prepare_cached(queries::PAGE_PROJECTS_FOR_ASSETS.sql)
+            .await?;
+        for row in client.query(&statement, &[&page_ids]).await? {
+            let page_id: Uuid = row.try_get(0)?;
+            let project_id: Uuid = row.try_get(1)?;
+            // Newest link wins, `ProjectPage.Meta.ordering = ("-created_at",)`.
+            pages.entry(page_id).or_insert(project_id);
+        }
+    }
+
+    let mut resolved: Vec<Option<Uuid>> = vec![None; assets.len()];
+    let mut membership_pairs: Vec<(Option<Uuid>, Uuid)> = Vec::new();
+    for (index, asset) in assets.iter().enumerate() {
+        if drafts[index] {
+            continue;
+        }
+        let mut project_id = asset.project_id;
+        if project_id.is_none()
+            && let Some(issue_id) = asset.issue_id
+        {
+            project_id = issues.get(&issue_id).map(|(project, _)| *project);
+        }
+        if project_id.is_none()
+            && let Some(comment_id) = asset.comment_id
+        {
+            project_id = comments.get(&comment_id).map(|(project, _)| *project);
+        }
+        if project_id.is_none()
+            && let Some(page_id) = asset.page_id
+        {
+            project_id = pages.get(&page_id).copied();
+        }
+        resolved[index] = project_id;
+        if let Some(project_id) = project_id {
+            membership_pairs.push((asset.workspace_id, project_id));
+        }
+    }
+
+    if membership_pairs.is_empty() {
+        // Every non-draft asset is workspace-level: reachable.
         return Ok(accessible);
     }
 
-    let mut project_ids: Vec<Uuid> = scoped
-        .iter()
-        .filter_map(|&index| assets[index].project_id)
-        .collect();
+    let mut project_ids: Vec<Uuid> = membership_pairs.iter().map(|(_, p)| *p).collect();
     project_ids.sort_unstable();
     project_ids.dedup();
-    let mut workspace_ids: Vec<Uuid> = scoped
+    let mut workspace_ids: Vec<Uuid> = membership_pairs
         .iter()
-        .filter_map(|&index| assets[index].workspace_id)
+        .filter_map(|(workspace, _)| *workspace)
         .collect();
     workspace_ids.sort_unstable();
     workspace_ids.dedup();
 
-    let rows = client
+    let client_rows = client
         .query(
             queries::PROJECT_MEMBERSHIPS_FOR_USER.sql,
             &[&user_id, &project_ids, &workspace_ids],
@@ -585,95 +1014,45 @@ pub async fn accessible_assets(
         .await?;
     // `.first()` on the ORM query: the newest row wins for a duplicated
     // membership, which `ORDER BY created_at DESC` provides.
-    let mut memberships: HashMap<Uuid, (i16, bool)> = HashMap::with_capacity(rows.len());
-    for row in &rows {
+    let mut memberships: HashMap<(Uuid, Uuid), (i16, bool)> =
+        HashMap::with_capacity(client_rows.len());
+    for row in &client_rows {
+        let project_id: Uuid = row.try_get(0)?;
+        let workspace_id: Uuid = row.try_get(1)?;
+        let role: i16 = row.try_get(2)?;
+        let guest_view_all_features: bool = row.try_get(3)?;
         memberships
-            .entry(row.try_get(0)?)
-            .or_insert((row.try_get::<_, i16>(1)?, row.try_get::<_, bool>(2)?));
+            .entry((workspace_id, project_id))
+            .or_insert((role, guest_view_all_features));
     }
 
-    for &index in &scoped {
-        let asset = &assets[index];
-        let Some(project_id) = asset.project_id else {
+    for (index, asset) in assets.iter().enumerate() {
+        if drafts[index] {
+            continue;
+        }
+        let Some(project_id) = resolved[index] else {
             continue;
         };
-        let Some(&(role, guest_view_all_features)) = memberships.get(&project_id) else {
+        let membership = asset
+            .workspace_id
+            .and_then(|workspace_id| memberships.get(&(workspace_id, project_id)).copied());
+        let Some((role, guest_view_all_features)) = membership else {
             accessible[index] = false;
             continue;
         };
         if role != ROLE_GUEST || guest_view_all_features {
             continue;
         }
-        // `self.issue_id or (self.comment.issue_id if self.comment_id else None)`
+        // A restricted guest: only the assets of issues they created, the
+        // comments on those issues, and the project cover.
         if let Some(issue_id) = asset.issue_id {
-            restricted.push((index, Restricted::Issue(issue_id)));
+            accessible[index] =
+                issues.get(&issue_id).and_then(|(_, created)| *created) == Some(user_id);
         } else if let Some(comment_id) = asset.comment_id {
-            restricted.push((index, Restricted::Comment(comment_id)));
-        }
-        // Neither id: `issue_id is None` → the asset is reachable.
-    }
-
-    // `self.comment.issue_id` for the comment-bound assets, one statement for
-    // the whole set.
-    let mut comment_ids: Vec<Uuid> = restricted
-        .iter()
-        .filter_map(|(_, kind)| match kind {
-            Restricted::Comment(comment_id) => Some(*comment_id),
-            _ => None,
-        })
-        .collect();
-    if !comment_ids.is_empty() {
-        comment_ids.sort_unstable();
-        comment_ids.dedup();
-        let statement = queries::COMMENT_ISSUE_IDS.prepare(client).await?;
-        let rows = client.query(&statement, &[&comment_ids]).await?;
-        let comments: HashMap<Uuid, Option<Uuid>> = rows
-            .iter()
-            .map(|row| {
-                Ok((
-                    row.try_get::<_, Uuid>(0)?,
-                    row.try_get::<_, Option<Uuid>>(1)?,
-                ))
-            })
-            .collect::<Result<_, tokio_postgres::Error>>()?;
-        for entry in &mut restricted {
-            if let Restricted::Comment(comment_id) = entry.1 {
-                // `self.comment` raises `IssueComment.DoesNotExist` for a
-                // dangling id, which `handle_exception` renders as a 404.
-                match comments.get(&comment_id) {
-                    Some(Some(issue_id)) => entry.1 = Restricted::Issue(*issue_id),
-                    // A comment whose `issue_id` is NULL: `issue_id is None` →
-                    // reachable.
-                    Some(None) => entry.1 = Restricted::Reachable,
-                    None => return Err(ViewError::ObjectDoesNotExist),
-                }
-            }
-        }
-    }
-
-    let mut issue_ids: Vec<Uuid> = restricted
-        .iter()
-        .filter_map(|(_, kind)| match kind {
-            Restricted::Issue(issue_id) => Some(*issue_id),
-            _ => None,
-        })
-        .collect();
-    if !issue_ids.is_empty() {
-        issue_ids.sort_unstable();
-        issue_ids.dedup();
-        let statement = queries::ISSUES_OWNED_BY_USER.prepare(client).await?;
-        let rows = client.query(&statement, &[&issue_ids, &user_id]).await?;
-        let owned: Vec<(Uuid, Uuid)> = rows
-            .iter()
-            .map(|row| Ok((row.try_get::<_, Uuid>(0)?, row.try_get::<_, Uuid>(1)?)))
-            .collect::<Result<_, tokio_postgres::Error>>()?;
-        for (index, kind) in restricted {
-            let Restricted::Issue(issue_id) = kind else {
-                continue;
-            };
-            accessible[index] = owned
-                .iter()
-                .any(|&(id, project)| Some(project) == assets[index].project_id && id == issue_id);
+            accessible[index] =
+                comments.get(&comment_id).and_then(|(_, created)| *created) == Some(user_id);
+        } else {
+            accessible[index] = asset.entity_type.as_deref() == Some("PROJECT_COVER");
         }
     }
 
@@ -935,6 +1314,103 @@ mod tests {
         // lookup replaces it, `None` included.
         assert!(!decide(Some(ADMIN), true, None, None, false));
         assert!(!decide(Some(MEMBER), true, None, None, false));
+    }
+
+    #[test]
+    fn draft_assets_belong_to_their_creator_alone() {
+        // `draft_issue_id` or either draft entity type is creator-only
+        // (`v2.py:74-78`).
+        let mut draft_by_id = asset(Some("ISSUE_ATTACHMENT"));
+        draft_by_id.draft_issue_id = Some(Uuid::nil());
+        assert!(asset_is_draft(&draft_by_id));
+        assert!(asset_is_draft(&asset(Some("DRAFT_ISSUE_ATTACHMENT"))));
+        assert!(asset_is_draft(&asset(Some("DRAFT_ISSUE_DESCRIPTION"))));
+        assert!(!asset_is_draft(&asset(Some("ISSUE_DESCRIPTION"))));
+        // Even a workspace admin cannot modify another user's draft.
+        assert!(!decide_asset(
+            Some(ADMIN),
+            false,
+            None,
+            Some("DRAFT_ISSUE_DESCRIPTION"),
+            false,
+            true
+        ));
+        // The creator may, regardless of workspace role.
+        assert!(decide_asset(
+            None,
+            false,
+            None,
+            Some("DRAFT_ISSUE_DESCRIPTION"),
+            true,
+            true
+        ));
+        // WORKSPACE_LOGO's admin check runs before the draft check.
+        let mut logo_draft = asset(Some("WORKSPACE_LOGO"));
+        logo_draft.draft_issue_id = Some(Uuid::nil());
+        assert!(asset_is_draft(&logo_draft));
+        assert!(!decide_asset(
+            Some(MEMBER),
+            false,
+            None,
+            Some("WORKSPACE_LOGO"),
+            true,
+            true
+        ));
+        assert!(decide_asset(
+            Some(ADMIN),
+            false,
+            None,
+            Some("WORKSPACE_LOGO"),
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn uploaded_file_validation_checks_type_then_size() {
+        // `validate_uploaded_file` (`app/serializers/asset.py:12-22`).
+        let limit = 5 * 1024 * 1024;
+        assert_eq!(
+            validate_uploaded_file(Some("application/pdf"), 10, limit),
+            Ok(())
+        );
+        assert_eq!(
+            validate_uploaded_file(Some("application/pdf"), limit, limit),
+            Ok(())
+        );
+        assert_eq!(
+            validate_uploaded_file(Some("image/svg+xml"), 10, limit),
+            Err("Invalid file type.")
+        );
+        assert_eq!(
+            validate_uploaded_file(None, 10, limit),
+            Err("Invalid file type.")
+        );
+        // Type is checked before size.
+        assert_eq!(
+            validate_uploaded_file(Some("image/svg+xml"), limit + 1, limit),
+            Err("Invalid file type.")
+        );
+        assert_eq!(
+            validate_uploaded_file(Some("application/pdf"), limit + 1, limit),
+            Err("File too large.")
+        );
+    }
+
+    #[test]
+    fn python_truthiness_matches_the_binding_checks() {
+        use plane_serde::pyjson::{PyDict, PyStr};
+        assert!(!truthy_json(&Json::Null));
+        assert!(!truthy_json(&Json::Bool(false)));
+        assert!(!truthy_json(&Json::from(0_i64)));
+        assert!(!truthy_json(&Json::from(0.0_f64)));
+        assert!(!truthy_json(&Json::Str(PyStr::new(""))));
+        assert!(!truthy_json(&Json::List(Vec::new())));
+        assert!(!truthy_json(&Json::Dict(PyDict::new())));
+        assert!(truthy_json(&Json::Bool(true)));
+        assert!(truthy_json(&Json::from(1_i64)));
+        assert!(truthy_json(&Json::Str(PyStr::new("x"))));
+        assert!(truthy_json(&Json::List(vec![Json::Null])));
     }
 
     #[test]

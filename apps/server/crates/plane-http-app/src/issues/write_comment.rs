@@ -46,8 +46,8 @@
 //! comment-reaction duplicate is caught and answered with "Reaction already
 //! exists for the user". Both deletes publish the activity **before** the soft
 //! delete (so before the cascade task) and only the reaction's own actor can
-//! delete their row. Comment reactions run the restricted-guest check first;
-//! issue reactions do not.
+//! delete their row. Both reaction viewsets run the restricted-guest check
+//! first; issue reactions raise `PermissionDenied` through `initial()`
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
@@ -120,15 +120,11 @@ fn integrity(error: tokio_postgres::Error) -> ViewError {
     }
 }
 
-/// A keyed error body whose value is a bare string (`validate()`'s
-/// `ValidationError({"comment_html": "…"})`), unlike a field error's list.
+/// `validate()`'s `ValidationError({"comment_html": "…"})`: DRF's
+/// `as_serializer_error` wraps the dict's string value in a one-element list,
+/// so the body is `{"comment_html": ["HTML content is not valid"]}`.
 fn single_string_error(field: &str, message: &str) -> ViewResponse {
-    let body = plane_query::json::Json::Object(vec![(
-        field.to_owned(),
-        plane_query::json::Json::string(message),
-    )])
-    .to_drf();
-    ViewResponse::raw(400, APPLICATION_JSON, body)
+    write::field_string_error(field, message)
 }
 
 /// `{"error": …}`.
@@ -408,6 +404,10 @@ pub fn comment_partial_update<'a>(
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
+        if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user).await? {
+            return Ok(shared::hidden_response());
+        }
+
         let (mut row, reactions) =
             load_comment(ctx, client, slug, project_id, issue_id, pk).await?;
 
@@ -498,6 +498,10 @@ pub fn comment_destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRes
         let pk = kwarg_uuid(ctx, "pk")?;
         let user = user_id(ctx)?;
         let client = client(ctx)?;
+
+        if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user).await? {
+            return Ok(shared::hidden_response());
+        }
 
         let (row, reactions) = load_comment(ctx, client, slug, project_id, issue_id, pk).await?;
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
@@ -794,6 +798,14 @@ pub fn issue_reaction_create<'a>(
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
+        // `IssueReactionViewSet.initial()` (`reaction.py:29-34`): a restricted
+        // guest may only reach sub-resources of issues they created.
+        if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user).await? {
+            return Err(ViewError::Api(ApiError::PermissionDenied(
+                "You are not allowed to view this issue".to_owned(),
+            )));
+        }
+
         let statement = queries::ISSUE_FOR_REACTION.prepare(client).await?;
         let Some(issue) = client
             .query_opt(&statement, &[&issue_id, &slug, &project_id])
@@ -889,6 +901,12 @@ pub fn issue_reaction_destroy<'a>(
         let reaction_code = ctx.kwarg("reaction_code").ok_or(ViewError::Key)?;
         let user = user_id(ctx)?;
         let client = client(ctx)?;
+
+        if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user).await? {
+            return Err(ViewError::Api(ApiError::PermissionDenied(
+                "You are not allowed to view this issue".to_owned(),
+            )));
+        }
 
         let statement = queries::ISSUE_REACTION_TARGET.prepare(client).await?;
         let Some(row) = client
@@ -1162,6 +1180,14 @@ async fn validate_reaction(
     );
     if serializer.missing_required("reaction") {
         serializer.push_error("reaction", write::Detail::required());
+    }
+    if let Some(value) = &reaction
+        && !crate::write::description::is_valid_reaction_value(value)
+    {
+        serializer.push_error(
+            "reaction",
+            write::Detail::new("Invalid reaction", "invalid"),
+        );
     }
     // `IssueReactionSerializer.FIELDS` visits `reaction`, then `created_by`,
     // then `updated_by`; `CommentReactionSerializer` has only `reaction`.

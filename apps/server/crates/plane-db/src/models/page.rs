@@ -13,7 +13,7 @@ use crate::models::{Error, JsonText};
 
 /// `Page` — table `pages`, generated from `apps/api/plane/db/models/page.py`.
 ///
-/// 26 columns, soft-deletable.
+/// 25 columns, soft-deletable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     /// `created_at` — `DateTimeField`, `auto_now_add`.
@@ -46,8 +46,6 @@ pub struct Page {
     pub access: i16,
     /// `color` — `CharField`, `max_length=255`.
     pub color: String,
-    /// `parent` → `db.Page` (`pages.id`, `CASCADE`), nullable.
-    pub parent_id: Option<Uuid>,
     /// `archived_at` — `DateField`, nullable.
     pub archived_at: Option<NaiveDate>,
     /// `is_locked` — `BooleanField`. Default: `False`.
@@ -94,7 +92,6 @@ impl Page {
         ", {alias}.\"owned_by_id\"",
         ", {alias}.\"access\"",
         ", {alias}.\"color\"",
-        ", {alias}.\"parent_id\"",
         ", {alias}.\"archived_at\"",
         ", {alias}.\"is_locked\"",
         ", {alias}.\"view_props\"",
@@ -107,8 +104,8 @@ impl Page {
         ", {alias}.\"external_source\"",
     );
 
-    /// Number of columns in [`Self::COLUMNS`] (26).
-    pub const COLUMN_COUNT: usize = 26;
+    /// Number of columns in [`Self::COLUMNS`] (25).
+    pub const COLUMN_COUNT: usize = 25;
 
     /// Default ordering (`Meta.ordering = ['-created_at']`).
     ///
@@ -163,17 +160,16 @@ impl Page {
             owned_by_id: row.try_get(start + 12)?,
             access: row.try_get(start + 13)?,
             color: row.try_get(start + 14)?,
-            parent_id: row.try_get(start + 15)?,
-            archived_at: row.try_get(start + 16)?,
-            is_locked: row.try_get(start + 17)?,
-            view_props: row.try_get(start + 18)?,
-            logo_props: row.try_get(start + 19)?,
-            is_global: row.try_get(start + 20)?,
-            moved_to_page: row.try_get(start + 21)?,
-            moved_to_project: row.try_get(start + 22)?,
-            sort_order: row.try_get(start + 23)?,
-            external_id: row.try_get(start + 24)?,
-            external_source: row.try_get(start + 25)?,
+            archived_at: row.try_get(start + 15)?,
+            is_locked: row.try_get(start + 16)?,
+            view_props: row.try_get(start + 17)?,
+            logo_props: row.try_get(start + 18)?,
+            is_global: row.try_get(start + 19)?,
+            moved_to_page: row.try_get(start + 20)?,
+            moved_to_project: row.try_get(start + 21)?,
+            sort_order: row.try_get(start + 22)?,
+            external_id: row.try_get(start + 23)?,
+            external_source: row.try_get(start + 24)?,
         })
     }
 }

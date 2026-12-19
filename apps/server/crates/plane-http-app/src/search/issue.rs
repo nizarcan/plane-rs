@@ -27,15 +27,11 @@
 //! 9. `target_date=none`: issues without a target date.
 //!
 //! The three `issue_id` filters each run their own
-//! `Issue.issue_objects.filter(pk=…)` lookup (`:43,53,72`), so the round-trip
-//! count matches.
+//! `Issue.issue_objects.filter(visible_issue_q(user), pk=…).first()` lookup
+//! (`:43,53,72`), so the round-trip count matches.
 //!
-//! ## Upstream bugs ported as they are
+//! ## Upstream quirks
 //!
-//! * `filter_root_issues_only` reads `issue.parent` **outside** the `if issue:`
-//!   guard (`issue.py:72-77`), so an `issue_id` that does not resolve to a
-//!   non-draft, non-archived issue in a live project is an `AttributeError`
-//!   (500), not an empty list.
 //! * `module=<invalid uuid>` reaches `issue_module__module=` with a string,
 //!   which is a `ValidationError` → 400 (`COVERAGE.md` records the generated
 //!   scenario's `module=true` step as that 400).
@@ -135,7 +131,7 @@ pub fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
         // so an `issue_id` that does not resolve applies none of them.
         if parent == "true" && issue_id.is_some() {
             let issue_id = issue_id_value(issue_id)?;
-            if let Some(parent_id) = issue_parent(client, issue_id).await? {
+            if let Some(parent_id) = issue_visible_parent(client, issue_id, user, slug).await? {
                 sql.push_raw(" AND NOT (i.id = ");
                 sql.push(Frag::bind(Value::Uuid(issue_id)));
                 sql.push_raw(")");
@@ -158,7 +154,7 @@ pub fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
         // `:132-133`.
         if issue_relation == "true" && issue_id.is_some() {
             let issue_id = issue_id_value(issue_id)?;
-            let issue = issue_parent(client, issue_id).await?;
+            let issue = issue_visible_parent(client, issue_id, user, slug).await?;
             // The relation query runs whether or not the issue exists
             // (`Q(issue=None)` is `IS NULL`, which matches nothing).
             let mut related = related_issue_ids(client, issue_id).await?;
@@ -182,21 +178,15 @@ pub fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
         // `:135-136`.
         if sub_issue == "true" && issue_id.is_some() {
             let issue_id = issue_id_value(issue_id)?;
-            let issue = issue_parent(client, issue_id).await?;
-            // `if issue:` guards the filter, but `if issue.parent:` is outside
-            // the guard (`issue.py:72-77`): a miss is an `AttributeError` 500.
-            let Some(parent_id) = issue else {
-                return Err(ViewError::Unknown(
-                    "AttributeError: 'NoneType' object has no attribute 'parent'".to_owned(),
-                ));
-            };
-            sql.push_raw(" AND NOT (i.id = ");
-            sql.push(Frag::bind(Value::Uuid(issue_id)));
-            sql.push_raw(") AND i.parent_id IS NULL");
-            if let Some(parent_id) = parent_id {
+            if let Some(parent_id) = issue_visible_parent(client, issue_id, user, slug).await? {
                 sql.push_raw(" AND NOT (i.id = ");
-                sql.push(Frag::bind(Value::Uuid(parent_id)));
-                sql.push_raw(")");
+                sql.push(Frag::bind(Value::Uuid(issue_id)));
+                sql.push_raw(") AND i.parent_id IS NULL");
+                if let Some(parent_id) = parent_id {
+                    sql.push_raw(" AND NOT (i.id = ");
+                    sql.push(Frag::bind(Value::Uuid(parent_id)));
+                    sql.push_raw(")");
+                }
             }
         }
 
@@ -272,15 +262,21 @@ fn issue_id_value(issue_id: Option<&str>) -> Result<Uuid, ViewError> {
     Uuid::parse_str(raw).map_err(|_| ViewError::Validation)
 }
 
-/// `Issue.issue_objects.filter(pk=issue_id).first()`: `Some(parent_id)` (which
-/// is `None` when the issue has no parent) when the row exists.
-async fn issue_parent(client: &Client, issue_id: Uuid) -> Result<Option<Option<Uuid>>, ViewError> {
+/// `Issue.issue_objects.filter(visible_issue_q(user), pk=issue_id,
+/// workspace__slug=slug).first()`: `Some(parent_id)` (which is `None` when the
+/// issue has no parent) when the row is visible.
+async fn issue_visible_parent(
+    client: &Client,
+    issue_id: Uuid,
+    user: Uuid,
+    slug: &str,
+) -> Result<Option<Option<Uuid>>, ViewError> {
     let statement = client
         .prepare_cached(queries::ISSUE_PARENT_BY_PK.sql)
         .await
         .map_err(ViewError::from)?;
     let row = client
-        .query_opt(&statement, &[&issue_id])
+        .query_opt(&statement, &[&issue_id, &user, &slug])
         .await
         .map_err(ViewError::from)?;
     Ok(row.map(|row| row.get::<_, Option<Uuid>>(1)))

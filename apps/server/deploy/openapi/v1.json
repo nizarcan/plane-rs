@@ -20542,6 +20542,10 @@
                     },
                     "timezone": {
                         "$ref": "#/components/schemas/TimezoneEnum"
+                    },
+                    "sort_order": {
+                        "type": "number",
+                        "format": "double"
                     }
                 }
             },
@@ -20819,6 +20823,10 @@
                         "type": "string",
                         "nullable": true,
                         "maxLength": 255
+                    },
+                    "sort_order": {
+                        "type": "number",
+                        "format": "double"
                     }
                 }
             },

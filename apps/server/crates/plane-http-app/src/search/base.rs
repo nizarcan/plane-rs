@@ -1035,9 +1035,20 @@ async fn project_search(
                 .paren(),
         );
     }
-    sql.push_raw(" AND (pm.member_id = ");
+    // `accessible_projects`: active project membership, or a public project
+    // for a non-guest workspace member
+    // (`plane/app/views/search/base.py:342-350,423-428,636-641`).
+    sql.push_raw(" AND ((pm.member_id = ");
     sql.push(Frag::bind(Value::Uuid(user)));
-    sql.push_raw(" OR p.network = 2) AND ws.slug = ");
+    sql.push_raw(
+        " AND pm.is_active) OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+         INNER JOIN workspaces wmws ON wm.workspace_id = wmws.id \
+         WHERE wm.deleted_at IS NULL AND wm.is_active AND wm.member_id = ",
+    );
+    sql.push(Frag::bind(Value::Uuid(user)));
+    sql.push_raw(" AND wm.role > 5 AND wmws.slug = ");
+    sql.push(Frag::bind(Value::Text(slug.to_owned())));
+    sql.push_raw("))) AND ws.slug = ");
     sql.push(Frag::bind(Value::Text(slug.to_owned())));
     sql.push_raw(" ORDER BY p.created_at DESC LIMIT ");
     sql.push(Frag::bind(Value::Int(count_i32(count)?)));

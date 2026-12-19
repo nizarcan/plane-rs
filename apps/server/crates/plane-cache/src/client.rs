@@ -43,12 +43,11 @@
 //! (`default.py:667-719`). Both are used by the e-mail-change rate caps
 //! (`plane/app/views/user/base.py:160-161,220-221`).
 //!
-//! **`keys()` issues `KEYS`, not `SCAN`.** `plane/utils/cache.py`'s
-//! `invalidate_cache(multiple=True)` calls `cache.keys("*<key>*")`, which is
-//! `DefaultClient.keys` → `client.keys(pattern)` (`default.py:851-874`). `KEYS`
-//! is O(keyspace) and blocks the server; the port issues the same command
-//! because the cost is part of the behaviour being reproduced. Do not "fix"
-//! this without changing Django first.
+//! **Invalidation uses `SCAN`.** `plane/utils/cache.py`'s
+//! `invalidate_cache(multiple=True)` calls `cache.delete_pattern`, which walks
+//! the keyspace with `SCAN COUNT 10` and deletes the matches in a pipeline
+//! (`django_redis/client/default.py:497-525,832-850`). `keys()` stays for
+//! diagnostics only.
 
 use crate::error::Error;
 use crate::pickle;
@@ -345,6 +344,13 @@ impl<'a> Client<'a> {
     /// from every match.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, Error> {
         let matches = self.redis.keys(&make_pattern(pattern)).await?;
+        Ok(matches.iter().map(|key| reverse_key(key)).collect())
+    }
+
+    /// `cache.delete_pattern`'s key scan: `SCAN` over `:1:<pattern>`, with the
+    /// prefix stripped from every match.
+    pub async fn scan_keys(&self, pattern: &str, count: usize) -> Result<Vec<String>, Error> {
+        let matches = self.redis.scan_keys(&make_pattern(pattern), count).await?;
         Ok(matches.iter().map(|key| reverse_key(key)).collect())
     }
 

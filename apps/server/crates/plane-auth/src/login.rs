@@ -43,6 +43,11 @@ use crate::random::constant_time_compare;
 use crate::session::{BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY, SessionStore};
 use crate::user::{AuthUser, MODEL_BACKEND};
 
+/// `ADMIN_SESSION_KEY` (`plane/authentication/utils/login.py:10`): only a
+/// session written by the god-mode sign-in carries it, and the session
+/// middleware requires it on `instances` paths.
+pub const ADMIN_SESSION_KEY: &str = "_plane_god_mode";
+
 /// Which cookie/redirect base `user_login` records in `device_info`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LoginFlags {
@@ -232,6 +237,16 @@ pub async fn user_login(
                 settings.cookies.admin_session_cookie_age,
             )
             .await?;
+        // Only a session from the god-mode sign-in is honored on admin paths
+        // (`plane/authentication/utils/login.py:20-24`, middleware/session.py).
+        session
+            .set(
+                client,
+                settings.secret_key.value(),
+                ADMIN_SESSION_KEY,
+                Json::Bool(true),
+            )
+            .await?;
     }
 
     let device_info = Json::Object(vec![
@@ -341,6 +356,11 @@ mod tests {
                 "APP_BASE_URL or WEB_URL is not set"
             ))
         );
+    }
+
+    #[test]
+    fn admin_session_key_is_the_python_constant() {
+        assert_eq!(ADMIN_SESSION_KEY, "_plane_god_mode");
     }
 
     #[test]

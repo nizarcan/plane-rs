@@ -4,25 +4,34 @@
 
 //! Intake work items on `/api/v1/` (routes 288/289).
 //!
-//! Python: `plane/api/views/intake.py:57-523` with
-//! `plane/api/serializers/intake.py:13-164`.
+//! Python: `plane/api/views/intake.py:57-547` with
+//! `plane/api/serializers/intake.py:13-183`.
 //!
 //! | Route | Method | Python |
 //! | --- | --- | --- |
-//! | `pr/intake-issues/` | `GET` | `IntakeIssueListCreateAPIEndpoint.get` (`:113-126`) |
-//! | same | `POST` | `.post` (`:149-230`) |
-//! | `pr/intake-issues/{issue_id}/` | `GET` | `IntakeIssueDetailAPIEndpoint.get` (`:287-294`) |
-//! | same | `PATCH` | `.patch` (`:318-454`) |
-//! | same | `DELETE` | `.delete` (`:469-523`) |
+//! | `pr/intake-issues/` | `GET` | `IntakeIssueListCreateAPIEndpoint.get` (`:113-128`) |
+//! | same | `POST` | `.post` (`:151-239`) |
+//! | `pr/intake-issues/{issue_id}/` | `GET` | `IntakeIssueDetailAPIEndpoint.get` (`:296-305`) |
+//! | same | `PATCH` | `.patch` (`:329-478`) |
+//! | same | `DELETE` | `.delete` (`:493-547`) |
 //!
 //! `{issue_id}` is the **Issue** id: the link is resolved by `issue_id`.
 //!
 //! ## The quirks this set owns
 //!
+//! * the create rejects a truthy `issue.name` whose `str()` exceeds the
+//!   `Issue.name` field's 255 code points **before** any intake/project lookup
+//!   (`:160-165`);
+//! * `IntakeIssueDetail.patch` rejects a non-admin caller who is neither the
+//!   work item's creator nor a workspace admin with a 403 after the guest 400
+//!   and before `request.data.pop("issue")` (`:369-383`);
+//! * `IntakeIssueUpdateSerializer.validate_duplicate_to` rejects a
+//!   `duplicate_to` issue from another project with a field error before the
+//!   serializer's `validate()` (`serializers/intake.py:114-118`);
 //! * `IntakeIssueDetail.patch` gates the intake serializer on `role > 15`, so a
-//!   MEMBER (15) cannot edit intake attributes at all (`:408`);
+//!   MEMBER (15) cannot edit intake attributes at all (`:431-432`);
 //! * `intake_id=intake.id` is an `AttributeError` → 500 when `intake_view` is
-//!   on but no `Intake` row exists (`:340`, and the create's `:212`);
+//!   on but no `Intake` row exists (`:350`, and the create's `:221`);
 //! * `request.data.pop("issue")` mutates the body, so the activity payload
 //!   (`:442`) carries the body **without** `issue`;
 //! * the nested `IssueSerializer` has no `description_json` (it is in
@@ -66,14 +75,19 @@ use plane_http_app::projects::queries as project_queries;
 use plane_http_app::states::queries as state_queries;
 use plane_http_app::write::{self, Serializer};
 
+use crate::common::render::{V1Context, user_lite_context};
 use crate::intake_queries as queries;
 use crate::issues::{self, ISSUE_FIELDS};
 use crate::pyvalue::python_str;
 
+/// `ROLE.ADMIN.value` (`plane/app/permissions/base.py`).
+const ROLE_ADMIN: i16 = 20;
 /// `ROLE.GUEST.value` (`plane/app/permissions/base.py:16`).
 const ROLE_GUEST: i16 = 5;
 /// `ROLE.MEMBER.value`.
 const ROLE_MEMBER: i16 = 15;
+/// `Issue._meta.get_field("name").max_length` (`plane/db/models/issue.py:136`).
+const ISSUE_NAME_MAX_LENGTH: usize = 255;
 /// `StateGroup.TRIAGE.value`.
 const STATE_GROUP_TRIAGE: &str = "triage";
 /// `Issue.PRIORITY_CHOICES` keys (`plane/db/models/issue.py:107-113`).
@@ -267,8 +281,14 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         if !truthy(&name_value) {
             return Ok(plain_error(400, "Name is required"));
         }
+        // `name_max_length = Issue._meta.get_field("name").max_length; if
+        // len(str(request.data["issue"]["name"])) > name_max_length` (`:160-165`):
+        // Python's `str()` and code-point `len`, before any DB lookup.
+        if issue_name_exceeds_max_length(&name_value) {
+            return Ok(plain_error(400, "Name must be at most 255 characters"));
+        }
 
-        // `intake` then `project` (`:158-160`).
+        // `intake` then `project` (`:167-169`).
         let intake = intake_for(client, slug, project_id).await?;
         let Some(project) = load_project(client, slug, project_id).await? else {
             return Err(ViewError::ObjectDoesNotExist);
@@ -511,6 +531,14 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
     })
 }
 
+/// `len(str(issue_name)) > Issue._meta.get_field("name").max_length`
+/// (`api/views/intake.py:160-165`). Python `len` counts Unicode code points;
+/// `chars().count()` matches it. `python_str` reproduces `str()` for a raw
+/// JSON value (e.g. `True` for a boolean name).
+fn issue_name_exceeds_max_length(name: &Json) -> bool {
+    python_str(name).chars().count() > ISSUE_NAME_MAX_LENGTH
+}
+
 /// `validate_html_content`'s `description_html` half (`:197-200`): the sanitised
 /// string, or `"<p></p>"` when the value is falsy / over 10 MiB / the cleaner
 /// fails. A truthy non-string is the `AttributeError` the Python's
@@ -618,10 +646,6 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
-        // `issue_data = request.data.pop("issue", False)` (`:359`): a non-mapping
-        // body is a 500 before any query.
-        let popped = PoppedBody::new(ctx)?;
-
         let intake = intake_for(client, slug, project_id).await?;
         let Some(project) = load_project(client, slug, project_id).await? else {
             return Err(ViewError::ObjectDoesNotExist);
@@ -663,12 +687,39 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         };
 
         // `if project_member.role <= 5 and str(created_by_id) != str(user.id)`
-        // (`:352-356`).
+        // (`:363-367`).
         if role <= ROLE_GUEST && link.created_by_id != Some(user) {
             return Ok(plain_error(400, "You cannot edit intake work items"));
         }
 
-        // The nested issue (`:364-405`), only when `bool(issue_data)`.
+        // `if not (role == 20 or Issue.objects.filter(pk, project_id,
+        // created_by).exists() or WorkspaceMember.objects.filter(...).exists())`
+        // (`:370-380`). Python's `or` short-circuits in the same order.
+        let allowed = role == ROLE_ADMIN
+            || client
+                .query_opt(
+                    queries::ISSUE_CREATOR_EXISTS.sql,
+                    &[&issue_id, &project_id, &user],
+                )
+                .await?
+                .is_some()
+            || client
+                .query_opt(project_queries::WORKSPACE_ADMIN_EXISTS.sql, &[&user, &slug])
+                .await?
+                .is_some();
+        if !allowed {
+            return Ok(plain_error(
+                403,
+                "Only admin or creator can update the work item",
+            ));
+        }
+
+        // `issue_data = request.data.pop("issue", False)` (`:383`): the
+        // permission checks above precede the body pop (and its parser/
+        // non-mapping failures).
+        let popped = PoppedBody::new(ctx)?;
+
+        // The nested issue (`:388-429`), only when `bool(issue_data)`.
         let mut nested = None;
         if truthy(&popped.issue) {
             match prepare_nested(
@@ -687,7 +738,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             }
         }
 
-        // The intake serializer only for role > MEMBER (`:408-412`).
+        // The intake serializer only for role > MEMBER (`:431-436`).
         let mut intake_edit = None;
         if role > ROLE_MEMBER {
             match prepare_intake(ctx, client, &link).await? {
@@ -978,8 +1029,19 @@ struct IntakeEdit {
     state_group: Option<String>,
 }
 
+/// `IntakeIssueUpdateSerializer.fields` order
+/// (`plane/api/serializers/intake.py:96-103`).
+const INTAKE_UPDATE_FIELDS: &[&str] = &[
+    "status",
+    "snoozed_till",
+    "duplicate_to",
+    "source",
+    "source_email",
+    "issue",
+];
+
 /// `IntakeIssueUpdateSerializer(intake_issue, data=request.data, partial=True)`
-/// (`plane/api/serializers/intake.py:84-164`).
+/// (`plane/api/serializers/intake.py:84-183`).
 async fn prepare_intake(
     ctx: &ViewCtx<'_>,
     client: &Client,
@@ -991,14 +1053,45 @@ async fn prepare_intake(
         client,
     )
     .await?;
+
+    // `validate_duplicate_to` (`serializers/intake.py:114-118`) is a DRF
+    // per-field validator: it runs inside `to_internal_value` only after the
+    // field itself resolved (the generated table already checked the
+    // `IssueManager` queryset) and before the object-level `validate()` below.
+    // Pushing into the serializer makes the error join any other field errors,
+    // still in `self.fields` order as DRF collects them.
+    if let Some(duplicate_to) = serializer
+        .value("duplicate_to")
+        .and_then(|value| match value {
+            write::Value::Uuid(id) => Some(*id),
+            _ => None,
+        })
+    {
+        let statement = client
+            .prepare_cached(queries::ISSUE_PROJECT_ID_FOR_DUPLICATE.sql)
+            .await?;
+        if let Some(row) = client.query_opt(&statement, &[&duplicate_to]).await? {
+            let duplicate_project: Uuid = row.get(0);
+            if duplicate_project != link.project_id {
+                serializer.push_error(
+                    "duplicate_to",
+                    write::Detail::new("Work item must belong to the same project", "invalid"),
+                );
+            }
+        }
+    }
+
     let validated = match serializer.finish() {
         Ok(validated) => validated,
-        Err(errors) => return Ok(Prepared::Invalid(errors.into_response())),
+        Err(mut errors) => {
+            errors.sort_by_field_order(INTAKE_UPDATE_FIELDS);
+            return Ok(Prepared::Invalid(errors.into_response()));
+        }
     };
 
     // `if attrs.get("snoozed_till"): attrs["snoozed_till"] = snooze_day_start(
     // self.initial_data.get("snoozed_till"), self.instance.project_id) or …`
-    // (`intake.py:120-124`).
+    // (`intake.py:126-130`).
     let mut snoozed_till = validated.datetime("snoozed_till");
     if snoozed_till.is_some() {
         let initial = initial_value(ctx, "snoozed_till")?;
@@ -1007,6 +1100,7 @@ async fn prepare_intake(
         }
     }
 
+    // `if attrs.get("status") == 1:` — the accept guard (`intake.py:133-147`).
     // `issue.state.group` for both the accept guard and the transition.
     let state_group = issue_state_group(client, link.issue_id).await?;
     if validated.integer("status") == Some(1)
@@ -1349,6 +1443,7 @@ async fn render_page(
     } else {
         Some(load_expansion_sources(client, links, requested).await?)
     };
+    let v1 = user_lite_context(ctx, client).await?;
 
     let mut out = Vec::with_capacity(links.len() * 1024 + 2);
     out.push(b'[');
@@ -1357,7 +1452,15 @@ async fn render_page(
             out.push(b',');
         }
         let detail = details.get(&link.issue_id);
-        let document = link_document(ctx, link, detail, &fields, requested, expansions.as_ref())?;
+        let document = link_document(
+            ctx,
+            link,
+            detail,
+            &fields,
+            requested,
+            expansions.as_ref(),
+            v1,
+        )?;
         out.extend_from_slice(&document.to_drf());
     }
     out.push(b']');
@@ -1372,7 +1475,7 @@ async fn render_single(
 ) -> Result<Vec<u8>, ViewError> {
     let details = load_details(client, std::slice::from_ref(link)).await?;
     let detail = details.get(&link.issue_id);
-    let document = link_document(ctx, link, detail, &[], &[], None)?;
+    let document = link_document(ctx, link, detail, &[], &[], None, V1Context::default())?;
     Ok(document.to_drf())
 }
 
@@ -1385,7 +1488,7 @@ async fn single_pre_image(
 ) -> Result<String, ViewError> {
     let details = load_details(client, std::slice::from_ref(link)).await?;
     let detail = details.get(&link.issue_id);
-    let document = link_document(ctx, link, detail, &[], &[], None)?;
+    let document = link_document(ctx, link, detail, &[], &[], None, V1Context::default())?;
     let bytes = plane_serde::to_vec(plane_serde::Dialect::Django, &document)
         .map_err(|error| ViewError::Unknown(error.to_string()))?;
     String::from_utf8(bytes).map_err(|error| ViewError::Unknown(error.to_string()))
@@ -1539,6 +1642,7 @@ fn link_document(
     fields: &[&str],
     requested: &[&str],
     expansions: Option<&ExpansionSources>,
+    v1: V1Context,
 ) -> Result<Doc, ViewError> {
     let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
     let zoned =
@@ -1618,11 +1722,11 @@ fn link_document(
                 (Some(sources), "created_by") => link
                     .created_by_id
                     .and_then(|id| sources.users.get(&id))
-                    .map(user_document),
+                    .map(|user| user_document(user, v1.can_see_emails(user.id))),
                 (Some(sources), "updated_by") => link
                     .updated_by_id
                     .and_then(|id| sources.users.get(&id))
-                    .map(user_document),
+                    .map(|user| user_document(user, v1.can_see_emails(user.id))),
                 // Every other name is `getattr(instance, "<name>_id", None)`:
                 // `issue`/`duplicate_to`/`inbox` have such an attribute, the
                 // rest do not.
@@ -1763,18 +1867,22 @@ fn project_document(project: &crate::labels::ProjectLite) -> Doc {
     ])
 }
 
-fn user_document(user: &plane_http_app::projects::lite::LiteUser) -> Doc {
-    Doc::Object(vec![
+fn user_document(user: &plane_http_app::projects::lite::LiteUser, include_email: bool) -> Doc {
+    let mut fields = vec![
         ("id".to_owned(), Doc::uuid(user.id)),
         (
             "first_name".to_owned(),
             Doc::string(user.first_name.as_str()),
         ),
         ("last_name".to_owned(), Doc::string(user.last_name.as_str())),
-        (
+    ];
+    if include_email {
+        fields.push((
             "email".to_owned(),
             user.email.as_deref().map_or(Doc::Null, Doc::string),
-        ),
+        ));
+    }
+    fields.extend([
         ("avatar".to_owned(), Doc::string(user.avatar.as_str())),
         (
             "avatar_url".to_owned(),
@@ -1784,7 +1892,8 @@ fn user_document(user: &plane_http_app::projects::lite::LiteUser) -> Doc {
             "display_name".to_owned(),
             Doc::string(user.display_name.as_str()),
         ),
-    ])
+    ]);
+    Doc::Object(fields)
 }
 
 /// A `jsonb` column as a document.
@@ -2010,5 +2119,53 @@ fn map_issue_hook(error: plane_db::hooks::issue::IssueHookError) -> ViewError {
     match error {
         plane_db::hooks::issue::IssueHookError::ProjectNotFound => ViewError::ObjectDoesNotExist,
         other => ViewError::Unknown(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plane_serde::pyjson::PyStr;
+
+    use super::*;
+
+    /// `len(str(name)) > 255`: code points, not UTF-8 bytes, and Python's
+    /// `str()` spelling for non-string raw JSON values.
+    #[test]
+    fn create_name_length_check_uses_python_str_and_code_points() {
+        let ascii_255 = "a".repeat(255);
+        let ascii_256 = "a".repeat(256);
+        assert!(!issue_name_exceeds_max_length(&Json::Str(PyStr::new(
+            &ascii_255
+        ))));
+        assert!(issue_name_exceeds_max_length(&Json::Str(PyStr::new(
+            &ascii_256
+        ))));
+
+        let emoji_255 = "😀".repeat(255);
+        let emoji_256 = "😀".repeat(256);
+        assert_eq!(emoji_255.len(), 255 * 4);
+        assert!(!issue_name_exceeds_max_length(&Json::Str(PyStr::new(
+            &emoji_255
+        ))));
+        assert!(issue_name_exceeds_max_length(&Json::Str(PyStr::new(
+            &emoji_256
+        ))));
+
+        // `str(True) == "True"`; a long list's repr exceeds 255 characters.
+        assert!(!issue_name_exceeds_max_length(&Json::Bool(true)));
+        let list = Json::List((1i64..=130).map(Json::from).collect());
+        assert!(python_str(&list).chars().count() > 255);
+        assert!(issue_name_exceeds_max_length(&list));
+    }
+
+    /// The error sort order mirrors `IntakeIssueUpdateSerializer.fields`.
+    #[test]
+    fn intake_update_error_order_matches_generated_fields() {
+        let generated: Vec<&str> =
+            plane_http_app::write::generated::intake_issue_update_serializer::FIELDS
+                .iter()
+                .map(|field| field.name)
+                .collect();
+        assert_eq!(INTAKE_UPDATE_FIELDS, generated.as_slice());
     }
 }

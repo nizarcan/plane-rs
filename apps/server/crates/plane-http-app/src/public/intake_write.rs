@@ -196,7 +196,8 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             .unwrap_or_else(|| Json::Str(PyStr::new("<p></p>")));
         let safe_html = safe_description_html(&raw_html)?;
 
-        let name = python_str(issue_object.get("name").cloned().unwrap_or(Json::Null));
+        let raw_name = issue_object.get("name").cloned().unwrap_or(Json::Null);
+        let name = python_str(raw_name.clone());
         let description_json = issue_object
             .get("description_json")
             .cloned()
@@ -242,10 +243,25 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             .await
             .map_err(hook_error)?;
 
-        // `issue_activity.delay(...)` before the link row (`:169-177`).
+        // `issue_activity.delay(...)` before the link row (`intake.py:174-186`).
+        // Only the validated fields are recorded; extra body keys (e.g.
+        // assignee_ids) must not reach the worker.
+        let mut requested = PyDict::new();
+        requested.insert(PyStr::new("name"), raw_name);
+        requested.insert(
+            PyStr::new("priority"),
+            Json::Str(PyStr::from(issue.priority.as_str())),
+        );
+        requested.insert(
+            PyStr::new("description_html"),
+            Json::Str(PyStr::from(issue.description_html.as_str())),
+        );
+        let bytes = plane_serde::to_vec(plane_serde::Dialect::Django, &Json::Dict(requested))?;
+        let requested_data =
+            String::from_utf8(bytes).map_err(|error| ViewError::Unknown(error.to_string()))?;
         let activity = tasks::issue_activity(IssueActivityCall::bare(IssueActivityBase::new(
             "issue.activity.created",
-            write::request_data_json_text(ctx)?,
+            TaskArg::json_text(requested_data),
             user.to_string(),
             TaskArg::str(issue.id.to_string()),
             TaskArg::str(project_id.to_string()),

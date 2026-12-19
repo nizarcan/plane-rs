@@ -52,8 +52,8 @@ use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_serde::pyjson::{PyDict, PyStr, Value as Json};
 use plane_serializers::generated::api_issue::LabelSerializer;
 use plane_serializers::generated::api_project::ProjectLiteSerializer;
-use plane_serializers::generated::api_user::UserLiteSerializer;
 use plane_serializers::generated::api_workspace::WorkspaceLiteSerializer;
+use plane_serializers::v1::UserLiteSerializer;
 use plane_serializers::{Expansion, Expansions, PgJson};
 use uuid::Uuid;
 
@@ -62,7 +62,7 @@ use plane_http_app::common::{client, lookup, render::RequestRender};
 use plane_http_app::projects::lite;
 use plane_http_app::write::{self, Serializer, Validated};
 
-use crate::common::render::expansions;
+use crate::common::render::{V1Context, expansions, user_lite_context};
 use crate::labels_queries as queries;
 use crate::pyvalue::python_str;
 
@@ -107,7 +107,8 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
 
         let requested = ctx.expand().unwrap_or_default();
         let prepared = RequestRender::from_ctx(ctx);
-        let body = render_labels(ctx, client, &labels, &requested, &prepared).await?;
+        let v1 = user_lite_context(ctx, client).await?;
+        let body = render_labels(ctx, client, &labels, &requested, &prepared, v1).await?;
         Ok(crate::projects::page_envelope(
             total,
             &window,
@@ -648,10 +649,14 @@ async fn render_labels(
     labels: &[Label],
     requested: &[&str],
     prepared: &RequestRender<'_>,
+    v1: V1Context,
 ) -> Result<Vec<u8>, ViewError> {
     let serializers: Vec<LabelSerializer<'_>> = labels.iter().map(serializer).collect();
     if requested.is_empty() {
-        return plane_http_app::common::render_list(&serializers, &prepared.render_ctx());
+        return plane_http_app::common::render_list(
+            &serializers,
+            &prepared.render_ctx().with_v1(v1),
+        );
     }
 
     // `?expand=parent` renders a Label through `IssueLiteSerializer`
@@ -771,7 +776,8 @@ async fn render_labels(
         });
         let render_ctx = prepared
             .render_ctx()
-            .with_expansions(Expansions::new(requested, &values));
+            .with_expansions(Expansions::new(requested, &values))
+            .with_v1(v1);
         out.extend_from_slice(
             &plane_serializers::render(value, &render_ctx).map_err(ViewError::from)?,
         );

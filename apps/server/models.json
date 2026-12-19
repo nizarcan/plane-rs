@@ -1,12 +1,12 @@
 {
   "generated_from": {
     "tool": "apps/server/tools/codegen/models.py",
-    "django": "5.2.17",
+    "django": "5.2.20",
     "python": "3.12"
   },
   "counts": {
     "models": 98,
-    "columns": 1416,
+    "columns": 1415,
     "managers": 193,
     "auto_created_models": 2
   },
@@ -28184,37 +28184,6 @@
           "pg_type": "varchar",
           "pg_rust_type": "Varchar",
           "rust_type": "String"
-        },
-        {
-          "field": "parent",
-          "attname": "parent_id",
-          "column": "parent_id",
-          "db_column": null,
-          "field_class": "django.db.models.fields.related.ForeignKey",
-          "null": true,
-          "default": {
-            "kind": "none"
-          },
-          "auto_now": false,
-          "auto_now_add": false,
-          "max_length": null,
-          "unique": false,
-          "db_index": true,
-          "primary_key": false,
-          "editable": true,
-          "choices": null,
-          "fk": {
-            "model": "db.Page",
-            "table": "pages",
-            "column": "id",
-            "to_field": "id",
-            "on_delete": "CASCADE",
-            "related_name": "child_page",
-            "one_to_one": false
-          },
-          "pg_type": "uuid",
-          "pg_rust_type": "Uuid",
-          "rust_type": "Option<Uuid>"
         },
         {
           "field": "archived_at",

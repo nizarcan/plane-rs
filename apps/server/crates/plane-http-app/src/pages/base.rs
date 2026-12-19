@@ -108,7 +108,6 @@ pub(crate) struct PageRow {
     pub(crate) owned_by_id: Uuid,
     pub(crate) access: i16,
     pub(crate) color: String,
-    pub(crate) parent_id: Option<Uuid>,
     pub(crate) is_favorite: bool,
     pub(crate) is_locked: bool,
     pub(crate) archived_at: Option<NaiveDate>,
@@ -134,20 +133,19 @@ impl PageRow {
             owned_by_id: row.try_get(2).map_err(ViewError::from)?,
             access: row.try_get(3).map_err(ViewError::from)?,
             color: row.try_get(4).map_err(ViewError::from)?,
-            parent_id: row.try_get(5).map_err(ViewError::from)?,
-            is_favorite: row.try_get(6).map_err(ViewError::from)?,
-            is_locked: row.try_get(7).map_err(ViewError::from)?,
-            archived_at: row.try_get(8).map_err(ViewError::from)?,
-            workspace_id: row.try_get(9).map_err(ViewError::from)?,
-            created_at: row.try_get(10).map_err(ViewError::from)?,
-            updated_at: row.try_get(11).map_err(ViewError::from)?,
-            created_by_id: row.try_get(12).map_err(ViewError::from)?,
-            updated_by_id: row.try_get(13).map_err(ViewError::from)?,
-            view_props: row.try_get(14).map_err(ViewError::from)?,
-            logo_props: row.try_get(15).map_err(ViewError::from)?,
-            label_ids: row.try_get(16).map_err(ViewError::from)?,
-            project_ids: row.try_get(17).map_err(ViewError::from)?,
-            description_html: row.try_get(18).map_err(ViewError::from)?,
+            is_favorite: row.try_get(5).map_err(ViewError::from)?,
+            is_locked: row.try_get(6).map_err(ViewError::from)?,
+            archived_at: row.try_get(7).map_err(ViewError::from)?,
+            workspace_id: row.try_get(8).map_err(ViewError::from)?,
+            created_at: row.try_get(9).map_err(ViewError::from)?,
+            updated_at: row.try_get(10).map_err(ViewError::from)?,
+            created_by_id: row.try_get(11).map_err(ViewError::from)?,
+            updated_by_id: row.try_get(12).map_err(ViewError::from)?,
+            view_props: row.try_get(13).map_err(ViewError::from)?,
+            logo_props: row.try_get(14).map_err(ViewError::from)?,
+            label_ids: row.try_get(15).map_err(ViewError::from)?,
+            project_ids: row.try_get(16).map_err(ViewError::from)?,
+            description_html: row.try_get(17).map_err(ViewError::from)?,
         })
     }
 
@@ -159,7 +157,6 @@ impl PageRow {
             owned_by: self.owned_by_id,
             access: i64::from(self.access),
             color: &self.color,
-            parent: self.parent_id,
             is_favorite: FieldValue::value(self.is_favorite),
             is_locked: self.is_locked,
             archived_at: self.archived_at,
@@ -311,7 +308,6 @@ impl DrfSerialize for PageDetailBody<'_> {
         obj.field_dyn("owned_by", ctx, &DrfUuid(page.owned_by_id))?;
         obj.field("access", &i64::from(page.access))?;
         obj.field("color", &page.color)?;
-        obj.field_dyn("parent", ctx, &page.parent_id.map(DrfUuid))?;
         obj.field_optional("is_favorite", ctx, &self.is_favorite)?;
         obj.field("is_locked", &page.is_locked)?;
         obj.field("archived_at", &page.archived_at.map(PyDate))?;
@@ -783,7 +779,6 @@ mod tests {
             owned_by_id: Uuid::from_u128(2),
             access: 0,
             color: String::new(),
-            parent_id: None,
             is_favorite: true,
             is_locked: false,
             archived_at: None,
@@ -898,7 +893,6 @@ mod tests {
         "owned_by",
         "access",
         "color",
-        "parent",
         "is_favorite",
         "is_locked",
         "archived_at",
@@ -954,7 +948,7 @@ mod tests {
             .copied()
             .filter(|key| !matches!(*key, "is_favorite" | "label_ids" | "project_ids"))
             .collect();
-        assert_eq!(expected.len(), 16);
+        assert_eq!(expected.len(), 15);
         assert_eq!(top_level_keys(&json), expected);
         assert!(!json.contains(r#""is_favorite""#));
         assert!(!json.contains(r#""label_ids""#));
@@ -973,7 +967,7 @@ mod tests {
             .copied()
             .filter(|key| !matches!(*key, "is_favorite" | "label_ids"))
             .collect();
-        assert_eq!(expected.len(), 17);
+        assert_eq!(expected.len(), 16);
         assert_eq!(top_level_keys(&json), expected);
         assert!(!json.contains(r#""is_favorite""#));
         assert!(!json.contains(r#""label_ids""#));

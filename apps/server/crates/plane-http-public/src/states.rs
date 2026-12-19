@@ -50,8 +50,8 @@ use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_serde::pyjson::{PyDict, PyStr, Value as Json};
 use plane_serializers::generated::api_state::StateSerializer;
-use plane_serializers::generated::api_user::UserLiteSerializer;
 use plane_serializers::generated::api_workspace::WorkspaceLiteSerializer;
+use plane_serializers::v1::UserLiteSerializer;
 use plane_serializers::{Expansion, Expansions};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -62,7 +62,7 @@ use plane_http_app::projects::lite;
 use plane_http_app::states::queries as app_queries;
 use plane_http_app::write::{self, Serializer};
 
-use crate::common::render::expansions;
+use crate::common::render::{V1Context, expansions, user_lite_context};
 use crate::pyvalue::python_str;
 use crate::states_queries as queries;
 
@@ -107,7 +107,8 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
 
         let requested = ctx.expand().unwrap_or_default();
         let prepared = RequestRender::from_ctx(ctx);
-        let body = render_states(ctx, client, &states, &requested, &prepared).await?;
+        let v1 = user_lite_context(ctx, client).await?;
+        let body = render_states(ctx, client, &states, &requested, &prepared, v1).await?;
         Ok(crate::projects::page_envelope(
             total,
             &window,
@@ -144,12 +145,14 @@ pub fn retrieve<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, 
 
         let requested = ctx.expand().unwrap_or_default();
         let prepared = RequestRender::from_ctx(ctx);
+        let v1 = user_lite_context(ctx, client).await?;
         let body = render_states(
             ctx,
             client,
             std::slice::from_ref(&state),
             &requested,
             &prepared,
+            v1,
         )
         .await?;
         // `Response(serializer.data)`: one object, not an array.
@@ -689,10 +692,14 @@ async fn render_states(
     states: &[State],
     requested: &[&str],
     prepared: &RequestRender<'_>,
+    v1: V1Context,
 ) -> Result<Vec<u8>, ViewError> {
     let serializers: Vec<StateSerializer<'_>> = states.iter().map(serializer).collect();
     if requested.is_empty() {
-        return plane_http_app::common::render_list(&serializers, &prepared.render_ctx());
+        return plane_http_app::common::render_list(
+            &serializers,
+            &prepared.render_ctx().with_v1(v1),
+        );
     }
 
     let mut workspace_ids: HashSet<Uuid> = HashSet::new();
@@ -789,7 +796,8 @@ async fn render_states(
         });
         let render_ctx = prepared
             .render_ctx()
-            .with_expansions(Expansions::new(requested, &values));
+            .with_expansions(Expansions::new(requested, &values))
+            .with_v1(v1);
         out.extend_from_slice(
             &plane_serializers::render(value, &render_ctx).map_err(ViewError::from)?,
         );

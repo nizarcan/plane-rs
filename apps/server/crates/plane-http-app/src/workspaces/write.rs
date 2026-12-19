@@ -264,6 +264,49 @@ fn body_contains_url(value: &Body<'_>) -> Result<bool, ViewError> {
     }
 }
 
+/// `WorkSpaceSerializer.validate_logo_asset` (`plane/app/serializers/
+/// workspace.py:72-79`): `self.instance is None or value.workspace_id !=
+/// self.instance.id or value.entity_type != WORKSPACE_LOGO` -> `Invalid asset.`
+async fn validate_logo_asset(
+    client: &deadpool_postgres::Client,
+    serializer: &mut Serializer<'_>,
+    instance: Option<Uuid>,
+) -> Result<(), ViewError> {
+    let Some(asset_id) = serializer
+        .value("logo_asset")
+        .and_then(|value| match value {
+            crate::write::Value::Uuid(id) => Some(*id),
+            _ => None,
+        })
+    else {
+        return Ok(());
+    };
+    let valid = match instance {
+        None => false,
+        Some(instance) => {
+            let statement = client
+                .prepare_cached(queries::WORKSPACE_LOGO_ASSET_OWNER.sql)
+                .await?;
+            match client.query_opt(&statement, &[&asset_id]).await? {
+                Some(row) => {
+                    let workspace_id: Option<Uuid> = row.try_get(0)?;
+                    let entity_type: Option<String> = row.try_get(1)?;
+                    workspace_id == Some(instance)
+                        && entity_type.as_deref() == Some("WORKSPACE_LOGO")
+                }
+                None => false,
+            }
+        }
+    };
+    if !valid {
+        serializer.push_error(
+            "logo_asset",
+            write::Detail::new("Invalid asset.", "invalid"),
+        );
+    }
+    Ok(())
+}
+
 /// `WorkSpaceSerializer.validate_name` (`plane/app/serializers/workspace.py:48-59`),
 /// the `validate_<field>` hook the generated table cannot express.
 ///
@@ -387,6 +430,7 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
         let mut serializer = Serializer::new(ctx, false)?;
         write::generated::work_space_serializer::validate(&mut serializer, client).await?;
         validate_name(&mut serializer);
+        validate_logo_asset(client, &mut serializer, None).await?;
         // The generator leaves `slug` to the handler (`TODO(slug)`): DRF's
         // `SlugField` chain is the validator order `slug_field` documents.
         let _ = serializer
@@ -561,6 +605,7 @@ async fn update_workspace(ctx: &ViewCtx<'_>, partial: bool) -> Result<ViewRespon
     let mut serializer = Serializer::new(ctx, partial)?;
     write::generated::work_space_serializer::validate(&mut serializer, client).await?;
     validate_name(&mut serializer);
+    validate_logo_asset(client, &mut serializer, Some(row.model.id)).await?;
     let _ = serializer
         .slug_field(
             client,

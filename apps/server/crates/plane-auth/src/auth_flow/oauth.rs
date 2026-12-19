@@ -572,7 +572,7 @@ impl OauthAdapter {
             })?;
         self.user_data = self.provider.user_data(&http, &response).await?;
         self.token_data = Some(token_data);
-        complete_login_or_signup(context, self, callback, enable_signup).await
+        complete_login_or_signup(context, self, callback, enable_signup, None).await
     }
 
     /// `set_token_data()`'s HTTP half: POST the provider's form to

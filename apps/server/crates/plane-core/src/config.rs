@@ -402,6 +402,8 @@ pub struct UrlSettings {
     pub live_base_path: String,
     /// `urljoin(LIVE_BASE_URL, LIVE_BASE_PATH)`; `None` without a base URL.
     pub live_url: Option<String>,
+    /// `LIVE_SERVER_SECRET_KEY` for server-to-server live calls.
+    pub live_server_secret_key: Option<String>,
     pub instance_changelog_url: String,
 }
 
@@ -478,13 +480,14 @@ pub struct ThrottlingSettings {
     pub api_key_rate_limit: String,
     /// Raw `AUTHENTICATION_RATE_LIMIT`.
     pub authentication_rate_limit: String,
-    /// `REST_FRAMEWORK["NUM_PROXIES"]`: `None` when unset or invalid. Django
-    /// accepts any integer (`int(raw)`) whose raw form is at most three decimal
-    /// characters, so `999` is valid and is not clamped to `u8`.
+    /// `REST_FRAMEWORK["NUM_PROXIES"]`: defaults to 1; an invalid value warns
+    /// and keeps the default. Django accepts any integer (`int(raw)`) whose raw
+    /// form is at most three decimal characters, so `999` is valid.
     pub num_proxies: Option<u16>,
     /// `DEFAULT_THROTTLE_RATES`, hard-coded in `common.py:142-145`.
     pub anon_rate: &'static str,
     pub asset_rate: &'static str,
+    pub asset_user_rate: &'static str,
     /// `EmailVerificationThrottle`, hard-coded in `rate_limit.py:98`.
     pub email_verification_rate: &'static str,
 }
@@ -780,10 +783,19 @@ impl Settings {
             .collect();
 
         let cors_allowed_origins = parse_origin_list(&env.get_str("CORS_ALLOWED_ORIGINS", ""));
+        let cors_base_urls = [
+            env.raw("WEB_URL"),
+            env.raw("APP_BASE_URL"),
+            env.raw("ADMIN_BASE_URL"),
+            env.raw("SPACE_BASE_URL"),
+            env.raw("LIVE_BASE_URL"),
+        ];
+        let (cors_origins, cors_allow_all, cors_allow_credentials) =
+            cors_settings(&cors_allowed_origins, &cors_base_urls);
         let cors = CorsSettings {
-            allow_all_origins: cors_allowed_origins.is_empty(),
-            allowed_origins: cors_allowed_origins,
-            allow_credentials: true,
+            allow_all_origins: cors_allow_all,
+            allowed_origins: cors_origins,
+            allow_credentials: cors_allow_credentials,
             allow_headers: CorsSettings::DEFAULT_ALLOW_HEADERS.to_vec(),
             allow_methods: CorsSettings::DEFAULT_ALLOW_METHODS.to_vec(),
             preflight_max_age: CorsSettings::DEFAULT_PREFLIGHT_MAX_AGE,
@@ -908,6 +920,7 @@ impl Settings {
         let use_minio_settings = env.int("USE_MINIO", 0)? == 1;
         let use_minio_storage = env.get_str("USE_MINIO", "") == "1";
         let bucket_name = env.get_str("AWS_S3_BUCKET_NAME", "uploads");
+        let minio_endpoint_ssl = env.flag("MINIO_ENDPOINT_SSL", "0");
         let (custom_domain, url_protocol) = if endpoint_url.is_some() && use_minio_settings {
             // `urlparse(env.get("WEB_URL", "http://localhost"))` — note that an
             // empty WEB_URL is *not* replaced, producing a leading-slash domain.
@@ -915,7 +928,12 @@ impl Settings {
             match py::urlsplit(&web_url) {
                 Ok(split) => (
                     Some(format!("{}/{}", split.netloc, bucket_name)),
-                    Some(format!("{}:", split.scheme)),
+                    // Mirror MINIO_ENDPOINT_SSL so presigned URLs agree with S3Storage.
+                    Some(if minio_endpoint_ssl {
+                        "https:".to_string()
+                    } else {
+                        format!("{}:", split.scheme)
+                    }),
                 ),
                 Err(_) => (None, None),
             }
@@ -934,7 +952,7 @@ impl Settings {
             endpoint_url,
             aws_s3_endpoint_url,
             minio_endpoint_url,
-            minio_endpoint_ssl: env.flag("MINIO_ENDPOINT_SSL", "0"),
+            minio_endpoint_ssl,
             signed_url_expiration_raw: env.get_str("SIGNED_URL_EXPIRATION", "3600"),
             custom_domain,
             url_protocol,
@@ -986,6 +1004,7 @@ impl Settings {
             live_base_url,
             live_base_path,
             live_url,
+            live_server_secret_key: env.raw("LIVE_SERVER_SECRET_KEY"),
             instance_changelog_url: env.get_str("INSTANCE_CHANGELOG_URL", ""),
         };
 
@@ -994,7 +1013,7 @@ impl Settings {
         // environment values, before `is_valid_url` validation (§2.1).
         let session_cookie_secure = cookies_secure(
             web_url.as_deref(),
-            &cors.allowed_origins,
+            &cors_allowed_origins,
             env.raw("APP_BASE_URL").as_deref(),
         );
         let session_cookie_age = env.int("SESSION_COOKIE_AGE", 604800)?;
@@ -1018,7 +1037,7 @@ impl Settings {
             csrf_cookie_samesite: "Lax",
             csrf_cookie_path: "/",
             csrf_header_name: "X-CSRFToken",
-            csrf_trusted_origins: cors.allowed_origins.clone(),
+            csrf_trusted_origins: cors_allowed_origins.clone(),
         };
 
         // ---- §1.9 authentication and OAuth ------------------------------
@@ -1048,32 +1067,32 @@ impl Settings {
         };
 
         // ---- §1.10 rate limits and client IP ----------------------------
-        let num_proxies = match env.get_str("NUM_PROXIES", "").trim() {
-            "" => None,
+        let mut num_proxies = Some(1);
+        match env.get_str("NUM_PROXIES", "").trim() {
+            "" => {}
             raw if py::is_decimal(raw) && raw.chars().count() <= 3 => {
                 match py::int(raw) {
                     // 0..=999 by construction (three decimal characters).
-                    Ok(value) if (0..=999).contains(&value) => Some(value as u16),
+                    Ok(value) if (0..=999).contains(&value) => num_proxies = Some(value as u16),
                     _ => {
                         // `int()` cannot fail here for ASCII decimals of length
                         // <= 3; guard anyway so a future table change cannot
                         // turn a warning into a panic.
                         env.warning("NUM_PROXIES", format!("ignoring invalid value {raw:?}"));
-                        None
                     }
                 }
             }
             raw => {
                 env.warning("NUM_PROXIES", format!("ignoring invalid value {raw:?}"));
-                None
             }
-        };
+        }
         let throttling = ThrottlingSettings {
             api_key_rate_limit: env.get_str("API_KEY_RATE_LIMIT", "60/minute"),
             authentication_rate_limit: env.get_str("AUTHENTICATION_RATE_LIMIT", "10/minute"),
             num_proxies,
             anon_rate: "30/minute",
             asset_rate: "5/minute",
+            asset_user_rate: "60/minute",
             email_verification_rate: "3/hour",
         };
 
@@ -1235,6 +1254,36 @@ fn validated_url(value: &Option<String>) -> Option<String> {
         Some(value) if py::is_valid_url(value) => Some(value.clone()),
         _ => None,
     }
+}
+
+/// `_cors_settings(cors_allowed_origins, base_urls)` (`common.py:192-211`).
+///
+/// Configured origins are used verbatim. Without any, the origins of the
+/// instance's own base URLs are allowed; only when those are absent too is
+/// every origin allowed, and then without credentials.
+fn cors_settings(
+    cors_allowed_origins: &[String],
+    base_urls: &[Option<String>],
+) -> (Vec<String>, bool, bool) {
+    let mut origins = cors_allowed_origins.to_vec();
+    if origins.is_empty() {
+        for base_url in base_urls {
+            let raw = base_url.as_deref().unwrap_or("").trim();
+            let Ok(parsed) = py::urlsplit(raw) else {
+                continue;
+            };
+            if parsed.scheme.is_empty() || parsed.netloc.is_empty() {
+                continue;
+            }
+            let origin = format!("{}://{}", parsed.scheme, parsed.netloc).to_lowercase();
+            if !origins.contains(&origin) {
+                origins.push(origin);
+            }
+        }
+    }
+    let allow_all = origins.is_empty();
+    let allow_credentials = !origins.is_empty();
+    (origins, allow_all, allow_credentials)
 }
 
 /// `CORS_ALLOWED_ORIGINS`: split on `,`, strip each entry, drop empties.

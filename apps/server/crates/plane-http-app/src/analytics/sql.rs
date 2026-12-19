@@ -172,6 +172,29 @@ impl QueryBase {
         self
     }
 
+    /// `pk__in=Issue.objects.filter(visible_issue_q(request.user)).values("id")`
+    /// (`plane/app/views/analytic/base.py:68`, `:211`, `:278`).
+    pub(crate) fn visible_issues(mut self, member_id: Uuid) -> Self {
+        self.and(visible_issues("issues", member_id));
+        self
+    }
+
+    /// `project__in=ProjectMember…filter(role__gt=GUEST | guest_view_all_features)`
+    /// (`plane/utils/date_utils.py:164-169`): excludes projects where the
+    /// caller is a restricted guest, so their cycles/modules/pages/views are
+    /// not counted either.
+    pub(crate) fn visible_project_member(mut self, project_alias: &str, member_id: Uuid) -> Self {
+        let mut predicate = Frag::raw(format!(
+            "EXISTS (SELECT 1 FROM project_members vpm              JOIN projects vp ON vp.id = vpm.project_id              WHERE vpm.project_id = {project_alias}.id AND vpm.member_id = "
+        ));
+        predicate.push(Frag::bind(Value::Uuid(member_id)));
+        predicate.push_raw(
+            " AND vpm.is_active AND vpm.deleted_at IS NULL              AND (vpm.role > 5 OR vp.guest_view_all_features))",
+        );
+        self.and(predicate);
+        self
+    }
+
     /// `issue_filters(query_params, "GET")` as Django applies it.
     pub(crate) fn legacy(mut self, filters: &LegacyFilters, timezone: Tz) -> Self {
         let mut builder = plane_query::issue::filter::FilterBuilder::new();
@@ -257,6 +280,15 @@ pub(crate) async fn fetch(
 /// `chrono_tz`'s fixed table and is quoted here anyway.
 pub(crate) fn timezone_literal(timezone: Tz) -> String {
     format!("AT TIME ZONE '{}'", timezone.name().replace('\'', "''"))
+}
+
+/// `Issue.objects.filter(visible_issue_q(user))` for an issue row aliased
+/// `issue_alias`, via the shared `plane_permissions::visible_issue_sql`.
+pub(crate) fn visible_issues(issue_alias: &str, member_id: Uuid) -> Frag {
+    Frag::raw(plane_permissions::visible_issue_sql(
+        issue_alias,
+        &format!("'{member_id}'"),
+    ))
 }
 
 /// `SELECT COUNT(*)` over `base`.

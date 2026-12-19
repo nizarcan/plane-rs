@@ -586,6 +586,8 @@ pub struct ModuleUpdateSerializer<'a> {
     pub external_source: Option<&'a str>,
     /// `external_id`: CharField (source `external_id`).
     pub external_id: Option<&'a str>,
+    /// `sort_order`: FloatField (source `sort_order`).
+    pub sort_order: f64,
 }
 
 impl<'a> ModuleUpdateSerializer<'a> {
@@ -599,6 +601,7 @@ impl<'a> ModuleUpdateSerializer<'a> {
         "lead",
         "external_source",
         "external_id",
+        "sort_order",
     ];
     /// `fields=` semantics of the base class this serializer inherits.
     pub const MODE: crate::ser::FilterMode = crate::ser::FilterMode::RemoveFields;
@@ -642,6 +645,9 @@ impl<'a> crate::ser::DrfSerialize for ModuleUpdateSerializer<'a> {
         }
         if ctx.emits("external_id", Self::MODE) {
             obj.field_dyn("external_id", ctx, &self.external_id)?;
+        }
+        if ctx.emits("sort_order", Self::MODE) {
+            obj.field_dyn("sort_order", ctx, &self.sort_order)?;
         }
         ctx.expansions()
             .write_injected(&mut obj, ctx, Self::FIELDS, Self::MODE)?;

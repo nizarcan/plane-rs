@@ -250,6 +250,34 @@ plane_query! {
     [("exists_flag", Bool)]
 }
 
+plane_query! {
+    /// `issue_hidden_from_guest_user` without a workspace slug: same
+    /// ProjectMember filter as [`RESTRICTED_GUEST_EXISTS`], scoped only by
+    /// project (`plane/app/permissions/base.py:126-149`).
+    RESTRICTED_GUEST_EXISTS_BY_PROJECT = "permissions_restricted_guest_exists_by_project",
+    "SELECT EXISTS ( \
+         SELECT 1 \
+         FROM project_members pm \
+         JOIN projects p ON p.id = pm.project_id \
+         WHERE pm.deleted_at IS NULL AND pm.is_active AND pm.member_id = $1 \
+           AND pm.project_id = $2 AND pm.role = 5 \
+           AND NOT p.guest_view_all_features \
+     ) AS exists_flag",
+    [("exists_flag", Bool)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(pk=…, project_id=…, created_by_id=…).exists()`
+    /// without a workspace slug (`plane/app/permissions/base.py:146-149`).
+    ISSUE_OWNED_BY_USER_BY_PROJECT = "permissions_issue_owned_by_user_by_project",
+    "SELECT EXISTS ( \
+         SELECT 1 FROM issues i \
+         WHERE i.deleted_at IS NULL AND i.id = $1 AND i.project_id = $2 \
+           AND i.created_by_id = $3 \
+     ) AS exists_flag",
+    [("exists_flag", Bool)]
+}
+
 /// Every catalogued statement, in declaration order.
 pub static ALL_QUERIES: &[&Query] = &[
     &WORKSPACE_MEMBER_ROLE,
@@ -270,6 +298,8 @@ pub static ALL_QUERIES: &[&Query] = &[
     &INSTANCE_ADMIN_EXISTS,
     &RESTRICTED_GUEST_EXISTS,
     &ISSUE_OWNED_BY_USER,
+    &RESTRICTED_GUEST_EXISTS_BY_PROJECT,
+    &ISSUE_OWNED_BY_USER_BY_PROJECT,
 ];
 
 #[cfg(test)]

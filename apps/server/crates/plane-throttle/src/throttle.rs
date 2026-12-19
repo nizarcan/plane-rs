@@ -105,13 +105,15 @@ impl ThrottleUser for StaticUser {
 /// `scope_override` is `view.throttle_scope`, which DRF only consults for
 /// `ScopedRateThrottle`; no Plane view sets it, so it is carried for
 /// completeness and never affects a key here.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ThrottleRequest<'a> {
     pub settings: &'a ThrottlingSettings,
     pub user: &'a dyn ThrottleUser,
     pub headers: &'a HeaderMap,
     /// `request.META["REMOTE_ADDR"]`, without the port.
     pub remote_addr: Option<&'a str>,
+    /// `request.method`, read by `AssetUserRateThrottle` (POST only).
+    pub method: http::Method,
     /// `view.kwargs["asset_id"]`, read by `AssetRateThrottle`.
     pub asset_id: Option<&'a str>,
     /// `view.throttle_scope` (unused by Plane).
@@ -276,6 +278,7 @@ mod tests {
             num_proxies,
             anon_rate: "30/minute",
             asset_rate: "5/minute",
+            asset_user_rate: "60/minute",
             email_verification_rate: "3/hour",
         }
     }
@@ -317,6 +320,7 @@ mod tests {
             user: &anonymous,
             headers: &headers,
             remote_addr: Some("203.0.113.7"),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };
@@ -346,6 +350,7 @@ mod tests {
             user: &signed_in,
             headers: &headers,
             remote_addr: Some("203.0.113.7"),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };

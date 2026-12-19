@@ -86,25 +86,35 @@ plane_query! {
 }
 
 plane_query! {
-    /// `Cycle.objects.filter(id=cycle_id).first()` in
+    /// `Cycle.objects.filter(id=cycle_id, project_id=project_id,
+    /// workspace__slug=slug).first()` in
     /// `ProjectAdvanceAnalyticsChartEndpoint.work_item_completion_chart`
-    /// (`plane/app/views/analytic/project_analytics.py:196`).
+    /// (`plane/app/views/analytic/project_analytics.py:196-198`).
     ///
     /// `Cycle.start_date`/`end_date` are `DateTimeField`s (the Python calls
     /// `.date()` on both); `Module`'s are `DateField`s.
+    ///
+    /// Bind order: `$1` cycle id, `$2` project id, `$3` workspace slug.
     CYCLE_WINDOW = "analytics_cycle_window",
     "SELECT cycles.start_date, cycles.end_date FROM cycles \
-     WHERE cycles.deleted_at IS NULL AND cycles.id = $1 \
+     INNER JOIN workspaces ON cycles.workspace_id = workspaces.id \
+     WHERE cycles.deleted_at IS NULL AND cycles.id = $1 AND cycles.project_id = $2 \
+       AND workspaces.slug = $3 \
      ORDER BY cycles.created_at DESC LIMIT 1",
     [("start_date", Timestamptz), ("end_date", Timestamptz)]
 }
 
 plane_query! {
-    /// `Module.objects.filter(id=module_id).first()`
-    /// (`plane/app/views/analytic/project_analytics.py:208`).
+    /// `Module.objects.filter(id=module_id, project_id=project_id,
+    /// workspace__slug=slug).first()`
+    /// (`plane/app/views/analytic/project_analytics.py:208-210`).
+    ///
+    /// Bind order: `$1` module id, `$2` project id, `$3` workspace slug.
     MODULE_WINDOW = "analytics_module_window",
     "SELECT modules.start_date, modules.target_date FROM modules \
-     WHERE modules.deleted_at IS NULL AND modules.id = $1 \
+     INNER JOIN workspaces ON modules.workspace_id = workspaces.id \
+     WHERE modules.deleted_at IS NULL AND modules.id = $1 AND modules.project_id = $2 \
+       AND workspaces.slug = $3 \
      ORDER BY modules.created_at DESC LIMIT 1",
     [("start_date", Date), ("target_date", Date)]
 }

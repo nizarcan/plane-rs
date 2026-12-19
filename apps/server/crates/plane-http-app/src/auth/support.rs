@@ -265,7 +265,7 @@ pub fn data_get(ctx: &ViewCtx<'_>, key: &str) -> Result<Option<Value>, ViewError
 }
 
 /// `json.dumps`-compatible conversion of a `request.data` value.
-fn pyjson_to_serde(value: &plane_serde::pyjson::Value) -> Value {
+pub(crate) fn pyjson_to_serde(value: &plane_serde::pyjson::Value) -> Value {
     use plane_serde::pyjson::Value as Py;
     match value {
         Py::Null => Value::Null,
@@ -354,6 +354,7 @@ pub async fn throttle_redirect(
         user: ctx.user,
         headers: ctx.headers(),
         remote_addr: remote_addr.as_deref(),
+        method: http::Method::GET,
         asset_id: None,
         scope_override: None,
     };
@@ -513,6 +514,7 @@ pub async fn email_authenticate(
     password: &str,
     is_signup: bool,
     is_space: bool,
+    next_path: Option<&str>,
 ) -> Result<CompletedLogin, AdapterError> {
     if !instance::email_password_login_enabled(client, ctx.settings).await? {
         return Err(AdapterError::Auth(AuthFlowError::new(
@@ -587,7 +589,7 @@ pub async fn email_authenticate(
         publisher: ctx.celery(),
         cache: ctx.redis,
     };
-    complete_login_or_signup(&context, &provider, callback, enable_signup).await
+    complete_login_or_signup(&context, &provider, callback, enable_signup, next_path).await
 }
 
 /// `plane/authentication/utils/login.py:13-27` `user_login`.

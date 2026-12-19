@@ -23,8 +23,8 @@
 //! * A GET date filter takes `;after` / `;before` / `N_weeks;after[;fromnow]`;
 //!   anything else becomes a `LIKE` on the date's text
 //!   (`issue_filters.py:55-81`).
-//! * `intake_status` on POST reads `inbox_status` — a copy-paste bug that makes
-//!   the POST form of the filter crash (`issue_filters.py:361`).
+//! * `intake_status` on POST reads `intake_status` itself (the copy-paste bug
+//!   reading `inbox_status` was fixed upstream; `issue_filters.py:353-361`).
 //! * `sub_issue` compares against the *string* `"false"` in both branches, so a
 //!   JSON `false` does not filter (`issue_filters.py:380-389`).
 //! * `logged_by` adds `logged_by__in`, but `Issue` has no such column, so the
@@ -418,12 +418,7 @@ impl LegacyFilters {
                 FilterMethod::Post => {
                     let guard = params.get("intake_status");
                     if guard.is_truthy() && guard.len()? > 0 && !guard.is_null_word() {
-                        // The POST branch reads `inbox_status`: a copy-paste
-                        // bug (`issue_filters.py:361`). When that key is
-                        // absent the dict value is `None` and Django's `__in`
-                        // raises.
-                        filters.intake_status =
-                            filter_int_list(&params.get("inbox_status"), method, "inbox_status")?;
+                        filters.intake_status = filter_int_list(&guard, method, "intake_status")?;
                     }
                 }
             }
@@ -888,10 +883,8 @@ fn filter_int_list(
                 ));
             }
             // A plain string is iterated **character by character**, exactly as
-            // Python's `In` lookup iterates `params.get("inbox_status")`; only a
-            // one-character string is a valid status. `"null"` therefore
-            // reaches `int('n')` and raises, which is the copy-paste bug
-            // (`issue_filters.py:361`).
+            // Python's `In` lookup iterates `params.get("intake_status")`; only a
+            // one-character string is a valid status.
             let items: Vec<String> = match value {
                 ParamValue::Text(text) => text.chars().map(|ch| ch.to_string()).collect(),
                 other => other
@@ -1204,13 +1197,14 @@ mod tests {
     }
 
     #[test]
-    fn intake_status_post_reads_inbox_status() {
+    fn intake_status_post_reads_intake_status() {
         let params = FilterParams::Post(vec![(
             "intake_status",
             ParamValue::List(vec![ParamValue::Text("1".into())]),
         )]);
-        let error =
-            LegacyFilters::parse(&params, NaiveDate::from_ymd_opt(2026, 6, 15).expect("now"));
-        assert!(error.is_err());
+        let filters =
+            LegacyFilters::parse(&params, NaiveDate::from_ymd_opt(2026, 6, 15).expect("now"))
+                .expect("parse");
+        assert_eq!(filters.intake_status, Some(vec![1]));
     }
 }

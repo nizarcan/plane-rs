@@ -317,6 +317,22 @@ plane_query! {
 }
 
 plane_query! {
+    /// `WorkspaceInvitationsViewset.get_serializer_class`: whether the caller
+    /// is an active workspace admin, the only role that sees invite tokens
+    /// (`plane/app/views/workspace/invite.py:50-56`).
+    ///
+    /// Bind order: `$1` member id, `$2` workspace slug.
+    WORKSPACE_MEMBER_ADMIN_EXISTS = "workspaces_member_admin_exists",
+    "SELECT EXISTS ( \
+       SELECT 1 FROM workspace_members wm \
+       INNER JOIN workspaces w ON w.id = wm.workspace_id \
+       WHERE wm.deleted_at IS NULL AND wm.is_active AND wm.member_id = $1 \
+         AND wm.role = 20 AND w.slug = $2 \
+     ) AS exists",
+    [("exists", Bool)]
+}
+
+plane_query! {
     /// `WorkspaceThemeViewSet.get_queryset()`
     /// (`plane/app/views/workspace/base.py:328-329`), default ordering
     /// `-created_at`.
@@ -755,6 +771,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &WORKSPACE_MEMBER_ME,
     &INVITES_FOR_WORKSPACE,
     &INVITE_BY_ID,
+    &WORKSPACE_MEMBER_ADMIN_EXISTS,
     &THEMES_FOR_WORKSPACE,
     &THEME_BY_ID,
     &QUICK_LINKS_FOR_WORKSPACE,

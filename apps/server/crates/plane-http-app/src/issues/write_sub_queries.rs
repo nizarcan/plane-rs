@@ -174,6 +174,7 @@ plane_query! {
 plane_query! {
     /// The body `issues` list (`relation.py:270-277`):
     /// `Issue.issue_objects.filter(workspace__slug=slug, pk__in=issues)
+    /// .filter(pk__in=Issue.objects.filter(visible_issue_q(request.user)).values("id"))
     /// .values_list("id", flat=True)`, ordered by `Issue.Meta.ordering`
     /// (`-created_at`, `plane/db/models/issue.py:178`).
     ///
@@ -189,6 +190,7 @@ plane_query! {
      WHERE i.deleted_at IS NULL AND (s.group IS NULL OR s.group <> 'triage') \
        AND i.archived_at IS NULL AND p.archived_at IS NULL AND NOT i.is_draft \
        AND w.slug = $1 AND i.id = ANY($2) \
+       AND EXISTS (SELECT 1 FROM issues vi WHERE vi.id = i.id AND vi.deleted_at IS NULL AND (EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role > 5) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND vp.guest_view_all_features) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND NOT vp.guest_view_all_features AND vi.created_by_id = $3))) \
      ORDER BY i.created_at DESC",
     [
         ("id", Uuid),
@@ -509,6 +511,17 @@ fn pyjson_to_json(value: &plane_serde::pyjson::Value) -> Json {
     }
 }
 
+plane_query! {
+    /// `Issue.objects.filter(visible_issue_q(request.user), pk=related_issue).exists()`
+    /// (`plane/app/views/issue/relation.py:330-335`).
+    ///
+    /// Bind order: `$1` issue id, `$2` user id.
+    ISSUE_VISIBLE_BY_PK = "issues_write_issue_visible_by_pk",
+    "SELECT EXISTS (SELECT 1 FROM issues i \
+     WHERE i.deleted_at IS NULL AND i.id = $1 AND EXISTS (SELECT 1 FROM issues vi WHERE vi.id = i.id AND vi.deleted_at IS NULL AND (EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = vi.project_id AND pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role > 5) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND vp.guest_view_all_features) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND NOT vp.guest_view_all_features AND vi.created_by_id = $2)))) AS exists",
+    [("exists", Bool)]
+}
+
 /// The catalog entry `tests/schema_check.rs` verifies against a migrated
 /// database.
 #[allow(dead_code)]
@@ -523,6 +536,7 @@ pub static ALL_QUERIES: &[&plane_db::Query] = &[
     &PROJECT_WORKSPACE,
     &PROJECT_WORKSPACE_ANY,
     &RELATION_ISSUES,
+    &ISSUE_VISIBLE_BY_PK,
     &ISSUE_RELATION_REF,
     &RELATION_INSERT,
     &RELATION_LOOKUP,

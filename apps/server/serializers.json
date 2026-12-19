@@ -1,7 +1,7 @@
 {
   "generated_from": {
-    "commit": "469ed581aab30f68cbe87161f42715b418a07848",
-    "django_version": "5.2.17",
+    "commit": "08190e956a89c7e1f664a9cd76f246a536837bb2",
+    "django_version": "5.2.20",
     "drf_version": "3.18.3",
     "settings_module": "plane.settings.production",
     "modules": [
@@ -5678,7 +5678,8 @@
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
         "validate": [
-          "validate"
+          "validate",
+          "validate_sort_order"
         ]
       },
       "codegen": "manual",
@@ -5925,6 +5926,33 @@
           "skippable": false,
           "choices_ref": "choices:adc72be4f903",
           "choices_count": 433
+        },
+        {
+          "name": "sort_order",
+          "class": "FloatField",
+          "dotted_class": "rest_framework.fields.FloatField",
+          "source": "sort_order",
+          "source_attrs": [
+            "sort_order"
+          ],
+          "read_only": false,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.Cycle",
+            "name": "sort_order",
+            "class": "FloatField",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true
+          },
+          "attribute": "model_field",
+          "python_type": "float",
+          "skippable": false
         }
       ],
       "write_only_fields": [],
@@ -5970,7 +5998,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 8
+      "field_count": 9
     },
     {
       "name": "plane.api.serializers.cycle.TransferCycleIssueRequestSerializer",
@@ -7774,7 +7802,8 @@
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "plane.api.serializers.intake.IntakeIssueUpdateSerializer",
         "validate": [
-          "validate"
+          "validate",
+          "validate_duplicate_to"
         ]
       },
       "codegen": "v1",
@@ -10376,7 +10405,9 @@
         "__init__": "plane.api.serializers.base.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate"
+        ]
       },
       "codegen": "v1",
       "fields": [
@@ -10599,9 +10630,7 @@
         "__init__": "plane.api.serializers.base.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": [
-          "validate"
-        ]
+        "validate": []
       },
       "codegen": "v1",
       "fields": [
@@ -21372,6 +21401,33 @@
           "attribute": "model_field",
           "python_type": "str",
           "skippable": false
+        },
+        {
+          "name": "sort_order",
+          "class": "FloatField",
+          "dotted_class": "rest_framework.fields.FloatField",
+          "source": "sort_order",
+          "source_attrs": [
+            "sort_order"
+          ],
+          "read_only": false,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.Module",
+            "name": "sort_order",
+            "class": "FloatField",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true
+          },
+          "attribute": "model_field",
+          "python_type": "float",
+          "skippable": false
         }
       ],
       "write_only_fields": [
@@ -21469,7 +21525,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 8
+      "field_count": 9
     },
     {
       "name": "plane.api.serializers.project.ProjectCreateSerializer",
@@ -25972,14 +26028,15 @@
       "model": "db.User",
       "abstract": false,
       "overrides": {
-        "to_representation": "plane.api.serializers.base.BaseSerializer",
+        "to_representation": "plane.api.serializers.user.UserLiteSerializer",
         "get_fields": "rest_framework.serializers.ModelSerializer",
         "__init__": "plane.api.serializers.base.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
         "validate": []
       },
-      "codegen": "v1",
+      "codegen": "manual",
+      "manual_reason": "to_representation defined in plane.api.serializers.user.UserLiteSerializer",
       "fields": [
         {
           "name": "id",
@@ -26179,7 +26236,7 @@
       ],
       "write_only_fields": [],
       "expansion": {
-        "mode": "replace-only",
+        "mode": "none",
         "existing_fields": [],
         "injectable_fields": [
           "user",
@@ -28369,7 +28426,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_asset"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -31018,7 +31077,7 @@
           "source_attrs": [
             "deleted_at"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -31284,7 +31343,7 @@
           "source_attrs": [
             "progress_snapshot"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": false,
@@ -39033,7 +39092,8 @@
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "plane.app.serializers.intake.IntakeIssueSerializer",
         "validate": [
-          "validate"
+          "validate",
+          "validate_duplicate_to"
         ]
       },
       "codegen": "manual",
@@ -41109,7 +41169,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_reaction"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -43860,7 +43922,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_asset"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -46493,7 +46557,7 @@
           "source_attrs": [
             "parent"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -46528,7 +46592,7 @@
           "source_attrs": [
             "state"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -52085,7 +52149,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_reaction"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -65689,7 +65755,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "plane.app.serializers.page.PageSerializer",
         "update": "plane.app.serializers.page.PageSerializer",
-        "validate": []
+        "validate": [
+          "validate_description_html"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -65858,41 +65926,6 @@
           "skippable": false
         },
         {
-          "name": "parent",
-          "class": "PrimaryKeyRelatedField",
-          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
-          "source": "parent",
-          "source_attrs": [
-            "parent"
-          ],
-          "read_only": false,
-          "write_only": false,
-          "required": false,
-          "allow_null": true,
-          "many": false,
-          "model_field": {
-            "model": "db.Page",
-            "name": "parent",
-            "class": "ForeignKey",
-            "null": true,
-            "blank": true,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true,
-            "related_model": "db.Page",
-            "many": false,
-            "through": false
-          },
-          "attribute": "model_field",
-          "pk_field": null,
-          "python_type": "uuid",
-          "pk": {
-            "related_model": "db.Page",
-            "python_type": "uuid"
-          },
-          "skippable": false
-        },
-        {
           "name": "is_favorite",
           "class": "BooleanField",
           "dotted_class": "rest_framework.fields.BooleanField",
@@ -65917,7 +65950,7 @@
           "source_attrs": [
             "is_locked"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": false,
@@ -65944,7 +65977,7 @@
           "source_attrs": [
             "archived_at"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -66066,7 +66099,7 @@
           "source_attrs": [
             "created_by"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -66101,7 +66134,7 @@
           "source_attrs": [
             "updated_by"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -66353,8 +66386,7 @@
           "workspace",
           "created_by",
           "updated_by",
-          "owned_by",
-          "parent"
+          "owned_by"
         ],
         "injectable_fields": [
           "user",
@@ -66368,6 +66400,7 @@
           "assignees",
           "labels",
           "issue_cycle",
+          "parent",
           "issue_relation",
           "issue_intake",
           "issue_related",
@@ -66389,7 +66422,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 19
+      "field_count": 18
     },
     {
       "name": "plane.app.serializers.page.PageSerializer",
@@ -66573,41 +66606,6 @@
           "skippable": false
         },
         {
-          "name": "parent",
-          "class": "PrimaryKeyRelatedField",
-          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
-          "source": "parent",
-          "source_attrs": [
-            "parent"
-          ],
-          "read_only": false,
-          "write_only": false,
-          "required": false,
-          "allow_null": true,
-          "many": false,
-          "model_field": {
-            "model": "db.Page",
-            "name": "parent",
-            "class": "ForeignKey",
-            "null": true,
-            "blank": true,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true,
-            "related_model": "db.Page",
-            "many": false,
-            "through": false
-          },
-          "attribute": "model_field",
-          "pk_field": null,
-          "python_type": "uuid",
-          "pk": {
-            "related_model": "db.Page",
-            "python_type": "uuid"
-          },
-          "skippable": false
-        },
-        {
           "name": "is_favorite",
           "class": "BooleanField",
           "dotted_class": "rest_framework.fields.BooleanField",
@@ -66632,7 +66630,7 @@
           "source_attrs": [
             "is_locked"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": false,
@@ -66659,7 +66657,7 @@
           "source_attrs": [
             "archived_at"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -66781,7 +66779,7 @@
           "source_attrs": [
             "created_by"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -66816,7 +66814,7 @@
           "source_attrs": [
             "updated_by"
           ],
-          "read_only": false,
+          "read_only": true,
           "write_only": false,
           "required": false,
           "allow_null": true,
@@ -67040,8 +67038,7 @@
           "workspace",
           "created_by",
           "updated_by",
-          "owned_by",
-          "parent"
+          "owned_by"
         ],
         "injectable_fields": [
           "user",
@@ -67055,6 +67052,7 @@
           "assignees",
           "labels",
           "issue_cycle",
+          "parent",
           "issue_relation",
           "issue_intake",
           "issue_related",
@@ -67076,7 +67074,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 18
+      "field_count": 17
     },
     {
       "name": "plane.app.serializers.page.PageVersionDetailSerializer",
@@ -74659,6 +74657,8 @@
         "update": "rest_framework.serializers.ModelSerializer",
         "validate": [
           "validate",
+          "validate_cover_image_asset",
+          "validate_estimate",
           "validate_identifier",
           "validate_name"
         ]
@@ -76642,34 +76642,6 @@
           "skippable": false
         },
         {
-          "name": "access_token",
-          "class": "CharField",
-          "dotted_class": "rest_framework.fields.CharField",
-          "source": "access_token",
-          "source_attrs": [
-            "access_token"
-          ],
-          "read_only": false,
-          "write_only": false,
-          "required": true,
-          "allow_null": false,
-          "many": false,
-          "allow_blank": false,
-          "model_field": {
-            "model": "db.Account",
-            "name": "access_token",
-            "class": "TextField",
-            "null": false,
-            "blank": false,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true
-          },
-          "attribute": "model_field",
-          "python_type": "str",
-          "skippable": false
-        },
-        {
           "name": "access_token_expired_at",
           "class": "DateTimeField",
           "dotted_class": "rest_framework.fields.DateTimeField",
@@ -76696,34 +76668,6 @@
           "format": "iso-8601",
           "format_explicit": false,
           "python_type": "datetime",
-          "skippable": false
-        },
-        {
-          "name": "refresh_token",
-          "class": "CharField",
-          "dotted_class": "rest_framework.fields.CharField",
-          "source": "refresh_token",
-          "source_attrs": [
-            "refresh_token"
-          ],
-          "read_only": false,
-          "write_only": false,
-          "required": false,
-          "allow_null": true,
-          "many": false,
-          "allow_blank": true,
-          "model_field": {
-            "model": "db.Account",
-            "name": "refresh_token",
-            "class": "TextField",
-            "null": true,
-            "blank": true,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true
-          },
-          "attribute": "model_field",
-          "python_type": "str",
           "skippable": false
         },
         {
@@ -76782,34 +76726,6 @@
           "format": "iso-8601",
           "format_explicit": false,
           "python_type": "datetime",
-          "skippable": false
-        },
-        {
-          "name": "id_token",
-          "class": "CharField",
-          "dotted_class": "rest_framework.fields.CharField",
-          "source": "id_token",
-          "source_attrs": [
-            "id_token"
-          ],
-          "read_only": false,
-          "write_only": false,
-          "required": false,
-          "allow_null": false,
-          "many": false,
-          "allow_blank": true,
-          "model_field": {
-            "model": "db.Account",
-            "name": "id_token",
-            "class": "TextField",
-            "null": false,
-            "blank": true,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true
-          },
-          "attribute": "model_field",
-          "python_type": "str",
           "skippable": false
         },
         {
@@ -76925,7 +76841,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 13
+      "field_count": 10
     },
     {
       "name": "plane.app.serializers.user.ChangePasswordSerializer",
@@ -83995,34 +83911,6 @@
           "skippable": false
         },
         {
-          "name": "message",
-          "class": "CharField",
-          "dotted_class": "rest_framework.fields.CharField",
-          "source": "message",
-          "source_attrs": [
-            "message"
-          ],
-          "read_only": true,
-          "write_only": false,
-          "required": false,
-          "allow_null": true,
-          "many": false,
-          "allow_blank": false,
-          "model_field": {
-            "model": "db.WorkspaceMemberInvite",
-            "name": "message",
-            "class": "TextField",
-            "null": true,
-            "blank": false,
-            "editable": true,
-            "primary_key": false,
-            "concrete": true
-          },
-          "attribute": "model_field",
-          "python_type": "str",
-          "skippable": false
-        },
-        {
           "name": "accepted",
           "class": "BooleanField",
           "dotted_class": "rest_framework.fields.BooleanField",
@@ -84215,7 +84103,7 @@
         ],
         "issue_attachments": false
       },
-      "field_count": 10
+      "field_count": 9
     },
     {
       "name": "plane.app.serializers.workspace.WorkSpaceMemberInviteSerializer",
@@ -85342,6 +85230,7 @@
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
         "validate": [
+          "validate_logo_asset",
           "validate_name",
           "validate_slug"
         ]
@@ -95209,7 +95098,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_reaction"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -100975,7 +100866,9 @@
         "__init__": "rest_framework.serializers.BaseSerializer",
         "create": "rest_framework.serializers.ModelSerializer",
         "update": "rest_framework.serializers.ModelSerializer",
-        "validate": []
+        "validate": [
+          "validate_reaction"
+        ]
       },
       "codegen": "simple",
       "fields": [
@@ -103100,6 +102993,279 @@
         "issue_attachments": false
       },
       "field_count": 5
+    },
+    {
+      "name": "plane.space.serializer.issue.IssueVoteListPublicSerializer",
+      "module": "plane.space.serializer.issue",
+      "class": "IssueVoteListPublicSerializer",
+      "base": "plane.space.serializer.base.BaseSerializer",
+      "model": "db.IssueVote",
+      "abstract": false,
+      "overrides": {
+        "to_representation": "rest_framework.serializers.Serializer",
+        "get_fields": "rest_framework.serializers.ModelSerializer",
+        "__init__": "rest_framework.serializers.BaseSerializer",
+        "create": "rest_framework.serializers.ModelSerializer",
+        "update": "rest_framework.serializers.ModelSerializer",
+        "validate": []
+      },
+      "codegen": "simple",
+      "fields": [
+        {
+          "name": "issue",
+          "class": "PrimaryKeyRelatedField",
+          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
+          "source": "issue",
+          "source_attrs": [
+            "issue"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "issue",
+            "class": "ForeignKey",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true,
+            "related_model": "db.Issue",
+            "many": false,
+            "through": false
+          },
+          "attribute": "model_field",
+          "pk_field": null,
+          "python_type": "uuid",
+          "pk": {
+            "related_model": "db.Issue",
+            "python_type": "uuid"
+          },
+          "skippable": false
+        },
+        {
+          "name": "vote",
+          "class": "ChoiceField",
+          "dotted_class": "rest_framework.fields.ChoiceField",
+          "source": "vote",
+          "source_attrs": [
+            "vote"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "allow_blank": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "vote",
+            "class": "IntegerField",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true
+          },
+          "attribute": "model_field",
+          "choices": [
+            {
+              "value": -1,
+              "display": "DOWNVOTE"
+            },
+            {
+              "value": 1,
+              "display": "UPVOTE"
+            }
+          ],
+          "python_type": "int",
+          "skippable": false
+        },
+        {
+          "name": "workspace",
+          "class": "PrimaryKeyRelatedField",
+          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
+          "source": "workspace",
+          "source_attrs": [
+            "workspace"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "workspace",
+            "class": "ForeignKey",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true,
+            "related_model": "db.Workspace",
+            "many": false,
+            "through": false
+          },
+          "attribute": "model_field",
+          "pk_field": null,
+          "python_type": "uuid",
+          "pk": {
+            "related_model": "db.Workspace",
+            "python_type": "uuid"
+          },
+          "skippable": false
+        },
+        {
+          "name": "project",
+          "class": "PrimaryKeyRelatedField",
+          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
+          "source": "project",
+          "source_attrs": [
+            "project"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "project",
+            "class": "ForeignKey",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true,
+            "related_model": "db.Project",
+            "many": false,
+            "through": false
+          },
+          "attribute": "model_field",
+          "pk_field": null,
+          "python_type": "uuid",
+          "pk": {
+            "related_model": "db.Project",
+            "python_type": "uuid"
+          },
+          "skippable": false
+        },
+        {
+          "name": "actor",
+          "class": "PrimaryKeyRelatedField",
+          "dotted_class": "rest_framework.relations.PrimaryKeyRelatedField",
+          "source": "actor",
+          "source_attrs": [
+            "actor"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "actor",
+            "class": "ForeignKey",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true,
+            "related_model": "db.User",
+            "many": false,
+            "through": false
+          },
+          "attribute": "model_field",
+          "pk_field": null,
+          "python_type": "uuid",
+          "pk": {
+            "related_model": "db.User",
+            "python_type": "uuid"
+          },
+          "skippable": false
+        },
+        {
+          "name": "actor_details",
+          "class": "UserLiteSerializer",
+          "dotted_class": "plane.space.serializer.user.UserLiteSerializer",
+          "source": "actor",
+          "source_attrs": [
+            "actor"
+          ],
+          "read_only": true,
+          "write_only": false,
+          "required": false,
+          "allow_null": false,
+          "many": false,
+          "model_field": {
+            "model": "db.IssueVote",
+            "name": "actor",
+            "class": "ForeignKey",
+            "null": false,
+            "blank": false,
+            "editable": true,
+            "primary_key": false,
+            "concrete": true,
+            "related_model": "db.User",
+            "many": false,
+            "through": false
+          },
+          "attribute": "model_field",
+          "nested": "plane.space.serializer.user.UserLiteSerializer",
+          "nested_many": false,
+          "python_type": "serializer",
+          "skippable": false
+        }
+      ],
+      "write_only_fields": [],
+      "expansion": {
+        "mode": "none",
+        "existing_fields": [
+          "workspace",
+          "project",
+          "issue",
+          "actor"
+        ],
+        "injectable_fields": [
+          "user",
+          "default_assignee",
+          "project_lead",
+          "state",
+          "created_by",
+          "updated_by",
+          "owned_by",
+          "members",
+          "assignees",
+          "labels",
+          "issue_cycle",
+          "parent",
+          "issue_relation",
+          "issue_intake",
+          "issue_related",
+          "issue_reactions",
+          "issue_link",
+          "sub_issues"
+        ],
+        "many_fields": [
+          "assignees",
+          "issue_cycle",
+          "issue_intake",
+          "issue_link",
+          "issue_reactions",
+          "issue_related",
+          "issue_relation",
+          "labels",
+          "members",
+          "sub_issues"
+        ],
+        "issue_attachments": false
+      },
+      "field_count": 6
     },
     {
       "name": "plane.space.serializer.issue.IssueVoteSerializer",
@@ -106862,7 +107028,7 @@
           "serializer": "CycleIssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/cycle.py",
-          "line": 1139,
+          "line": 1143,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -106887,7 +107053,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/cycle.py",
-          "line": 943,
+          "line": 945,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -106900,7 +107066,7 @@
           "serializer": "CycleIssueSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/cycle.py",
-          "line": 1068,
+          "line": 1072,
           "kwargs": {
             "many": "True"
           },
@@ -107068,7 +107234,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 293,
+          "line": 302,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107080,7 +107246,7 @@
           "serializer": "IssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 397,
+          "line": 421,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107089,7 +107255,7 @@
           "serializer": "IntakeIssueUpdateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 409,
+          "line": 433,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107098,7 +107264,7 @@
           "serializer": "IssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 426,
+          "line": 450,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107107,7 +107273,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 436,
+          "line": 460,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107116,7 +107282,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 452,
+          "line": 476,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107125,7 +107291,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 454,
+          "line": 478,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107147,7 +107313,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 123,
+          "line": 124,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107160,7 +107326,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/intake.py",
-          "line": 229,
+          "line": 238,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107247,7 +107413,7 @@
           "serializer": "IssueActivitySerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1943,
+          "line": 1954,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107272,7 +107438,7 @@
           "serializer": "IssueActivitySerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1878,
+          "line": 1887,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107299,7 +107465,7 @@
           "serializer": "IssueAttachmentSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 2393,
+          "line": 2396,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107322,7 +107488,7 @@
           "serializer": "IssueAttachmentSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 2132,
+          "line": 2143,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107331,7 +107497,7 @@
           "serializer": "IssueAttachmentSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 2179,
+          "line": 2190,
           "kwargs": {
             "many": "True"
           },
@@ -107356,7 +107522,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1682,
+          "line": 1689,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107368,7 +107534,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1729,
+          "line": 1737,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107377,7 +107543,7 @@
           "serializer": "IssueCommentCreateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1750,
+          "line": 1758,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107386,7 +107552,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1774,
+          "line": 1783,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107395,7 +107561,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "delete",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1811,
+          "line": 1820,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107418,7 +107584,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1526,
+          "line": 1530,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107431,7 +107597,7 @@
           "serializer": "IssueCommentCreateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1586,
+          "line": 1592,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107440,7 +107606,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1612,
+          "line": 1619,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107463,7 +107629,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 671,
+          "line": 655,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107475,7 +107641,7 @@
           "serializer": "IssueSerializer",
           "method": "put",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 724,
+          "line": 708,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107484,7 +107650,7 @@
           "serializer": "IssueSerializer",
           "method": "put",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 727,
+          "line": 711,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107493,7 +107659,7 @@
           "serializer": "IssueSerializer",
           "method": "put",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 775,
+          "line": 759,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107502,7 +107668,7 @@
           "serializer": "IssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 848,
+          "line": 833,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107511,7 +107677,7 @@
           "serializer": "IssueSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 849,
+          "line": 834,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107520,7 +107686,7 @@
           "serializer": "IssueSerializer",
           "method": "delete",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 934,
+          "line": 919,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107543,7 +107709,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1359,
+          "line": 1353,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107555,7 +107721,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1364,
+          "line": 1360,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107568,7 +107734,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1368,
+          "line": 1370,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107580,7 +107746,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1400,
+          "line": 1404,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107589,7 +107755,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1402,
+          "line": 1406,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107598,7 +107764,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1417,
+          "line": 1421,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107607,7 +107773,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "delete",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1440,
+          "line": 1444,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107630,7 +107796,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1250,
+          "line": 1242,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107643,7 +107809,7 @@
           "serializer": "IssueLinkCreateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1281,
+          "line": 1275,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107652,7 +107818,7 @@
           "serializer": "IssueLinkSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1295,
+          "line": 1289,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107675,7 +107841,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 419,
+          "line": 401,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107687,7 +107853,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 512,
+          "line": 494,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107700,7 +107866,7 @@
           "serializer": "IssueSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 542,
+          "line": 526,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107722,7 +107888,7 @@
           "serializer": "IssueRelationSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 2689,
+          "line": 2692,
           "kwargs": {
             "many": "True"
           },
@@ -107733,7 +107899,7 @@
           "serializer": "IssueRelationCreateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 2722,
+          "line": 2725,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107767,7 +107933,7 @@
           "serializer": "LabelSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1109,
+          "line": 1101,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107776,7 +107942,7 @@
           "serializer": "LabelCreateUpdateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1140,
+          "line": 1132,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107785,7 +107951,7 @@
           "serializer": "LabelSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1163,
+          "line": 1155,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107807,7 +107973,7 @@
           "serializer": "LabelCreateUpdateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1002,
+          "line": 992,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107816,7 +107982,7 @@
           "serializer": "LabelSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1030,
+          "line": 1020,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107825,7 +107991,7 @@
           "serializer": "LabelSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 1076,
+          "line": 1066,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -107852,7 +108018,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/issue.py",
-          "line": 326,
+          "line": 308,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -107877,16 +108043,18 @@
           "serializer": "UserLiteSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 199,
-          "kwargs": {},
-          "fields_arg": false,
+          "line": 214,
+          "kwargs": {
+            "fields": "member_fields(request, slug, UserLiteSerializer)"
+          },
+          "fields_arg": true,
           "expand_arg": false
         },
         {
           "serializer": "ProjectMemberSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 218,
+          "line": 235,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107908,18 +108076,19 @@
           "serializer": "UserLiteSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 148,
+          "line": 158,
           "kwargs": {
-            "many": "True"
+            "many": "True",
+            "fields": "member_fields(request, slug, UserLiteSerializer)"
           },
-          "fields_arg": false,
+          "fields_arg": true,
           "expand_arg": false
         },
         {
           "serializer": "ProjectMemberSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 161,
+          "line": 176,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107940,11 +108109,12 @@
           "serializer": "ProjectMemberLiteAPISerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 336,
+          "line": 354,
           "kwargs": {
-            "many": "True"
+            "many": "True",
+            "fields": "member_fields(request, slug, ProjectMemberLiteAPISerializer)"
           },
-          "fields_arg": false,
+          "fields_arg": true,
           "expand_arg": false
         }
       ]
@@ -107963,7 +108133,7 @@
           "serializer": "UserLiteSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 95,
+          "line": 105,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -107984,7 +108154,7 @@
           "serializer": "WorkspaceMemberLiteAPISerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/member.py",
-          "line": 281,
+          "line": 298,
           "kwargs": {
             "many": "True"
           },
@@ -108009,7 +108179,7 @@
           "serializer": "ModuleSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 1076,
+          "line": 1070,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -108035,7 +108205,7 @@
           "serializer": "ModuleSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 461,
+          "line": 460,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108044,7 +108214,7 @@
           "serializer": "ModuleUpdateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 468,
+          "line": 467,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108053,7 +108223,7 @@
           "serializer": "ModuleSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 525,
+          "line": 524,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -108078,7 +108248,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 909,
+          "line": 901,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -108104,7 +108274,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 695,
+          "line": 696,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -108117,7 +108287,7 @@
           "serializer": "ModuleIssueSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 788,
+          "line": 780,
           "kwargs": {
             "many": "True"
           },
@@ -108141,7 +108311,7 @@
           "serializer": "ModuleCreateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 202,
+          "line": 201,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108150,7 +108320,7 @@
           "serializer": "ModuleSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 242,
+          "line": 241,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108159,7 +108329,7 @@
           "serializer": "ModuleSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 276,
+          "line": 275,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -108185,7 +108355,7 @@
           "serializer": "ModuleLiteSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/module.py",
-          "line": 326,
+          "line": 325,
           "kwargs": {
             "many": "True"
           },
@@ -108220,7 +108390,7 @@
           "serializer": "ProjectSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 526,
+          "line": 558,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -108232,7 +108402,7 @@
           "serializer": "ProjectSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 559,
+          "line": 593,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108241,7 +108411,7 @@
           "serializer": "ProjectUpdateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 569,
+          "line": 603,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108250,7 +108420,7 @@
           "serializer": "ProjectSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 599,
+          "line": 633,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108272,7 +108442,7 @@
           "serializer": "ProjectSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 206,
+          "line": 216,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -108285,7 +108455,7 @@
           "serializer": "ProjectCreateSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 237,
+          "line": 249,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108294,7 +108464,7 @@
           "serializer": "ProjectSerializer",
           "method": "post",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 307,
+          "line": 337,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108316,7 +108486,7 @@
           "serializer": "ProjectLiteSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/project.py",
-          "line": 430,
+          "line": 461,
           "kwargs": {
             "many": "True"
           },
@@ -108351,7 +108521,7 @@
           "serializer": "StateSerializer",
           "method": "get",
           "file": "apps/api/plane/api/views/state.py",
-          "line": 217,
+          "line": 219,
           "kwargs": {
             "fields": "self.fields",
             "expand": "self.expand"
@@ -108363,7 +108533,7 @@
           "serializer": "StateSerializer",
           "method": "patch",
           "file": "apps/api/plane/api/views/state.py",
-          "line": 290,
+          "line": 293,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108663,6 +108833,15 @@
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
+        },
+        {
+          "serializer": "APITokenReadSerializer",
+          "method": "patch",
+          "file": "apps/api/plane/app/views/api.py",
+          "line": 61,
+          "kwargs": {},
+          "fields_arg": false,
+          "expand_arg": false
         }
       ]
     },
@@ -108926,7 +109105,7 @@
           "serializer": "CycleUserPropertiesSerializer",
           "method": "patch",
           "file": "apps/api/plane/app/views/cycle/base.py",
-          "line": 648,
+          "line": 649,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108935,7 +109114,7 @@
           "serializer": "CycleUserPropertiesSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/cycle/base.py",
-          "line": 659,
+          "line": 660,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108958,7 +109137,7 @@
           "serializer": "CycleWriteSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/cycle/base.py",
-          "line": 276,
+          "line": 277,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108967,7 +109146,7 @@
           "serializer": "CycleSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/cycle/base.py",
-          "line": 346,
+          "line": 347,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -108976,7 +109155,7 @@
           "serializer": "CycleWriteSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/cycle/base.py",
-          "line": 360,
+          "line": 361,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109023,7 +109202,7 @@
           "serializer": "EstimateReadSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 60,
+          "line": 61,
           "kwargs": {
             "many": "True"
           },
@@ -109034,7 +109213,7 @@
           "serializer": "EstimatePointSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 78,
+          "line": 72,
           "kwargs": {
             "many": "True"
           },
@@ -109045,7 +109224,7 @@
           "serializer": "EstimateReadSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 100,
+          "line": 103,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109054,7 +109233,7 @@
           "serializer": "EstimateReadSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 105,
+          "line": 108,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109063,7 +109242,7 @@
           "serializer": "EstimateReadSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 143,
+          "line": 153,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109085,7 +109264,7 @@
           "serializer": "EstimatePointSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 178,
+          "line": 190,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109094,7 +109273,7 @@
           "serializer": "EstimatePointSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 190,
+          "line": 202,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109103,7 +109282,7 @@
           "serializer": "EstimatePointSerializer",
           "method": "destroy",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 266,
+          "line": 278,
           "kwargs": {
             "many": "True"
           },
@@ -109126,7 +109305,7 @@
           "serializer": "EstimatePointSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/estimate/base.py",
-          "line": 44,
+          "line": 45,
           "kwargs": {
             "many": "True"
           },
@@ -109258,7 +109437,7 @@
           "serializer": "IssueDetailSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 412,
+          "line": 417,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109267,7 +109446,7 @@
           "serializer": "IssueCreateSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 414,
+          "line": 419,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109276,7 +109455,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 428,
+          "line": 433,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109285,7 +109464,7 @@
           "serializer": "IntakeIssueSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 429,
+          "line": 434,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109294,7 +109473,7 @@
           "serializer": "IntakeIssueDetailSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 504,
+          "line": 509,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109303,7 +109482,7 @@
           "serializer": "IntakeIssueDetailSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 551,
+          "line": 556,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109350,7 +109529,7 @@
           "serializer": "IssueDescriptionVersionDetailSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/intake/base.py",
-          "line": 612,
+          "line": 617,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109427,7 +109606,7 @@
           "serializer": "IssueSerializer",
           "method": "post",
           "file": "apps/api/plane/app/views/issue/archive.py",
-          "line": 334,
+          "line": 335,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109450,7 +109629,7 @@
           "serializer": "IssueDetailSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/issue/archive.py",
-          "line": 253,
+          "line": 254,
           "kwargs": {
             "expand": "self.expand"
           },
@@ -109461,7 +109640,7 @@
           "serializer": "IssueSerializer",
           "method": "archive",
           "file": "apps/api/plane/app/views/issue/archive.py",
-          "line": 270,
+          "line": 271,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109470,7 +109649,7 @@
           "serializer": "IssueSerializer",
           "method": "unarchive",
           "file": "apps/api/plane/app/views/issue/archive.py",
-          "line": 294,
+          "line": 295,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109601,7 +109780,7 @@
           "serializer": "IssueListDetailSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 1102,
+          "line": 1097,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -109626,7 +109805,7 @@
           "serializer": "IssueDetailSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 1368,
+          "line": 1369,
           "kwargs": {
             "expand": "self.expand"
           },
@@ -109649,7 +109828,7 @@
           "serializer": "IssueSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 174,
+          "line": 175,
           "kwargs": {
             "many": "True",
             "fields": "self.fields",
@@ -109694,7 +109873,7 @@
       "get_serializer_class": {
         "defined_in": "plane.app.views.issue.base.IssueViewSet",
         "file": "apps/api/plane/app/views/issue/base.py",
-        "line": 216,
+        "line": 217,
         "returns": [
           "IssueCreateSerializer",
           "IssueSerializer"
@@ -109705,7 +109884,7 @@
           "serializer": "IssueCreateSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 409,
+          "line": 410,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109714,7 +109893,7 @@
           "serializer": "IssueDetailSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 625,
+          "line": 627,
           "kwargs": {
             "expand": "self.expand"
           },
@@ -109725,7 +109904,7 @@
           "serializer": "IssueDetailSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 678,
+          "line": 685,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109734,7 +109913,7 @@
           "serializer": "IssueCreateSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 680,
+          "line": 687,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109755,7 +109934,7 @@
           "serializer": "ProjectUserPropertySerializer",
           "method": "patch",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 759,
+          "line": 772,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109764,7 +109943,7 @@
           "serializer": "ProjectUserPropertySerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/issue/base.py",
-          "line": 771,
+          "line": 780,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109787,7 +109966,7 @@
           "serializer": "CommentReactionSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/issue/comment.py",
-          "line": 256,
+          "line": 266,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109819,7 +109998,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/issue/comment.py",
-          "line": 154,
+          "line": 159,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109828,7 +110007,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/issue/comment.py",
-          "line": 155,
+          "line": 160,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109837,7 +110016,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "destroy",
           "file": "apps/api/plane/app/views/issue/comment.py",
-          "line": 190,
+          "line": 200,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109858,7 +110037,7 @@
           "serializer": "LabelSerializer",
           "method": "post",
           "file": "apps/api/plane/app/views/issue/label.py",
-          "line": 115,
+          "line": 118,
           "kwargs": {
             "many": "True"
           },
@@ -109883,7 +110062,7 @@
           "serializer": "LabelSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/issue/label.py",
-          "line": 46,
+          "line": 49,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -109892,7 +110071,7 @@
           "serializer": "LabelSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/issue/label.py",
-          "line": 72,
+          "line": 75,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110006,7 +110185,7 @@
           "serializer": "RelatedIssueSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/issue/relation.py",
-          "line": 307,
+          "line": 312,
           "kwargs": {
             "many": "True"
           },
@@ -110017,7 +110196,7 @@
           "serializer": "IssueRelationSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/issue/relation.py",
-          "line": 312,
+          "line": 317,
           "kwargs": {
             "many": "True"
           },
@@ -110028,7 +110207,7 @@
           "serializer": "IssueRelationSerializer",
           "method": "remove_relation",
           "file": "apps/api/plane/app/views/issue/relation.py",
-          "line": 337,
+          "line": 346,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110049,7 +110228,7 @@
           "serializer": "IssueSerializer",
           "method": "post",
           "file": "apps/api/plane/app/views/issue/sub_issue.py",
-          "line": 271,
+          "line": 299,
           "kwargs": {
             "many": "True"
           },
@@ -110153,7 +110332,7 @@
           "serializer": "ModuleDetailSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/module/archive.py",
-          "line": 318,
+          "line": 319,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110199,7 +110378,7 @@
           "serializer": "ModuleUserPropertiesSerializer",
           "method": "patch",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 854,
+          "line": 855,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110208,7 +110387,7 @@
           "serializer": "ModuleUserPropertiesSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 865,
+          "line": 866,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110227,7 +110406,7 @@
       "get_serializer_class": {
         "defined_in": "plane.app.views.module.base.ModuleViewSet",
         "file": "apps/api/plane/app/views/module/base.py",
-        "line": 76,
+        "line": 77,
         "returns": [
           "ModuleSerializer",
           "ModuleWriteSerializer"
@@ -110238,7 +110417,7 @@
           "serializer": "ModuleWriteSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 298,
+          "line": 299,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110247,7 +110426,7 @@
           "serializer": "ModuleSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 358,
+          "line": 359,
           "kwargs": {
             "many": "True",
             "fields": "self.fields"
@@ -110259,7 +110438,7 @@
           "serializer": "ModuleDetailSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 425,
+          "line": 426,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110268,7 +110447,7 @@
           "serializer": "ModuleSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 669,
+          "line": 670,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110277,7 +110456,7 @@
           "serializer": "ModuleWriteSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/module/base.py",
-          "line": 670,
+          "line": 671,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110448,7 +110627,7 @@
           "serializer": "PageDetailSerializer",
           "method": "post",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 635,
+          "line": 606,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110486,7 +110665,7 @@
           "serializer": "PageSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 146,
+          "line": 128,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110495,7 +110674,7 @@
           "serializer": "PageDetailSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 166,
+          "line": 148,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110504,7 +110683,7 @@
           "serializer": "PageDetailSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 198,
+          "line": 171,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110513,7 +110692,7 @@
           "serializer": "PageDetailSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 229,
+          "line": 202,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110522,7 +110701,7 @@
           "serializer": "PageSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 300,
+          "line": 285,
           "kwargs": {
             "many": "True"
           },
@@ -110545,7 +110724,7 @@
           "serializer": "PageBinaryUpdateSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/page/base.py",
-          "line": 552,
+          "line": 523,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110612,7 +110791,7 @@
           "serializer": "DeployBoardSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 560,
+          "line": 570,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110621,7 +110800,7 @@
           "serializer": "DeployBoardSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 600,
+          "line": 613,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110731,7 +110910,7 @@
           "serializer": "ProjectListSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 311,
+          "line": 321,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110740,7 +110919,7 @@
           "serializer": "ProjectSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 343,
+          "line": 353,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110749,7 +110928,7 @@
           "serializer": "ProjectSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 350,
+          "line": 360,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110758,7 +110937,7 @@
           "serializer": "ProjectListSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/project/base.py",
-          "line": 379,
+          "line": 389,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110825,7 +111004,7 @@
           "serializer": "ProjectMemberPreferenceSerializer",
           "method": "patch",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 426,
+          "line": 462,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110834,7 +111013,7 @@
           "serializer": "ProjectMemberPreferenceSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 444,
+          "line": 480,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110855,7 +111034,7 @@
           "serializer": "ProjectMemberSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 386,
+          "line": 422,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110879,7 +111058,7 @@
           "serializer": "ProjectMemberRoleSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 162,
+          "line": 198,
           "kwargs": {
             "many": "True"
           },
@@ -110890,7 +111069,7 @@
           "serializer": "ProjectMemberRoleSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 178,
+          "line": 214,
           "kwargs": {
             "fields": "('id', 'member', 'role', 'original_role', 'created_at')",
             "many": "True"
@@ -110902,7 +111081,7 @@
           "serializer": "ProjectMemberAdminSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 211,
+          "line": 247,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -110911,7 +111090,7 @@
           "serializer": "ProjectMemberRoleSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 213,
+          "line": 249,
           "kwargs": {
             "fields": "('id', 'member', 'role', 'original_role', 'created_at')"
           },
@@ -110922,7 +111101,7 @@
           "serializer": "ProjectMemberSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/project/member.py",
-          "line": 307,
+          "line": 343,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111064,7 +111243,7 @@
           "serializer": "AccountSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 429,
+          "line": 447,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111073,7 +111252,7 @@
           "serializer": "AccountSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 433,
+          "line": 451,
           "kwargs": {
             "many": "True"
           },
@@ -111096,7 +111275,7 @@
           "serializer": "ProfileSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 447,
+          "line": 465,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111105,7 +111284,7 @@
           "serializer": "ProfileSerializer",
           "method": "patch",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 452,
+          "line": 470,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111148,7 +111327,7 @@
           "serializer": "IssueActivitySerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 421,
+          "line": 439,
           "kwargs": {
             "many": "True"
           },
@@ -111176,7 +111355,7 @@
           "serializer": "UserMeSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 85,
+          "line": 90,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111185,7 +111364,7 @@
           "serializer": "UserMeSettingsSerializer",
           "method": "retrieve_user_settings",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 91,
+          "line": 96,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111194,7 +111373,7 @@
           "serializer": "UserMeSerializer",
           "method": "update_email",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 275,
+          "line": 292,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111215,7 +111394,7 @@
           "serializer": "UserMeSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/user/base.py",
-          "line": 383,
+          "line": 400,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111250,7 +111429,7 @@
           "serializer": "IssueViewSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 347,
+          "line": 349,
           "kwargs": {
             "many": "True",
             "fields": "fields if fields else None"
@@ -111262,7 +111441,7 @@
           "serializer": "IssueViewSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 375,
+          "line": 377,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111271,7 +111450,7 @@
           "serializer": "IssueViewSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 400,
+          "line": 402,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111292,7 +111471,7 @@
           "serializer": "ViewIssueListSerializer",
           "method": "list",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 286,
+          "line": 288,
           "kwargs": {
             "many": "True"
           },
@@ -111329,7 +111508,7 @@
           "serializer": "IssueViewSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 108,
+          "line": 110,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111338,7 +111517,7 @@
           "serializer": "IssueViewSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/app/views/view/base.py",
-          "line": 139,
+          "line": 141,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111541,7 +111720,7 @@
           "serializer": "WorkspaceThemeSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/workspace/base.py",
-          "line": 333,
+          "line": 335,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111625,7 +111804,7 @@
           "serializer": "IssueCreateSerializer",
           "method": "create_draft_to_issue",
           "file": "apps/api/plane/app/views/workspace/draft.py",
-          "line": 275,
+          "line": 281,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111646,7 +111825,7 @@
           "serializer": "WorkspaceEstimateSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/workspace/estimate.py",
-          "line": 32,
+          "line": 47,
           "kwargs": {
             "many": "True"
           },
@@ -111780,13 +111959,21 @@
       "kind": "class",
       "serializer_class": "plane.app.serializers.workspace.WorkSpaceMemberInviteSerializer",
       "serializer_class_defined_in": "plane.app.views.workspace.invite.WorkspaceInvitationsViewset",
-      "get_serializer_class": null,
+      "get_serializer_class": {
+        "defined_in": "plane.app.views.workspace.invite.WorkspaceInvitationsViewset",
+        "file": "apps/api/plane/app/views/workspace/invite.py",
+        "line": 53,
+        "returns": [
+          "WorkSpaceMemberInvitePublicSerializer",
+          "WorkSpaceMemberInviteSerializer"
+        ]
+      },
       "calls": [
         {
           "serializer": "WorkSpaceMemberSerializer",
           "method": "create",
           "file": "apps/api/plane/app/views/workspace/invite.py",
-          "line": 82,
+          "line": 100,
           "kwargs": {
             "many": "True"
           },
@@ -111797,7 +111984,7 @@
           "serializer": "WorkSpaceMemberInviteSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/app/views/workspace/invite.py",
-          "line": 139,
+          "line": 157,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -111818,7 +112005,7 @@
           "serializer": "WorkSpaceMemberInvitePublicSerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/workspace/invite.py",
-          "line": 255,
+          "line": 279,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -112219,7 +112406,7 @@
           "serializer": "IssueActivitySerializer",
           "method": "get",
           "file": "apps/api/plane/app/views/workspace/user.py",
-          "line": 434,
+          "line": 436,
           "kwargs": {
             "many": "True"
           },
@@ -113037,7 +113224,7 @@
           "serializer": "IssueStateIntakeSerializer",
           "method": "list",
           "file": "apps/api/plane/space/views/intake.py",
-          "line": 105,
+          "line": 110,
           "kwargs": {
             "many": "True"
           },
@@ -113048,7 +113235,7 @@
           "serializer": "IssueStateIntakeSerializer",
           "method": "create",
           "file": "apps/api/plane/space/views/intake.py",
-          "line": 186,
+          "line": 195,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113057,7 +113244,7 @@
           "serializer": "IssueCreateSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/space/views/intake.py",
-          "line": 225,
+          "line": 234,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113066,7 +113253,7 @@
           "serializer": "IssueSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/space/views/intake.py",
-          "line": 243,
+          "line": 252,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113075,7 +113262,7 @@
           "serializer": "IssueStateIntakeSerializer",
           "method": "retrieve",
           "file": "apps/api/plane/space/views/intake.py",
-          "line": 269,
+          "line": 281,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113098,7 +113285,7 @@
           "serializer": "CommentReactionSerializer",
           "method": "create",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 532,
+          "line": 541,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113121,7 +113308,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "create",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 304,
+          "line": 312,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113130,7 +113317,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 352,
+          "line": 360,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113139,7 +113326,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "partial_update",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 353,
+          "line": 361,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113148,7 +113335,7 @@
           "serializer": "IssueCommentSerializer",
           "method": "destroy",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 391,
+          "line": 399,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113171,7 +113358,7 @@
           "serializer": "IssueReactionSerializer",
           "method": "create",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 435,
+          "line": 443,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113198,13 +113385,21 @@
       "kind": "class",
       "serializer_class": "plane.app.serializers.issue.IssueVoteSerializer",
       "serializer_class_defined_in": "plane.space.views.issue.IssueVotePublicViewSet",
-      "get_serializer_class": null,
+      "get_serializer_class": {
+        "defined_in": "plane.space.views.issue.IssueVotePublicViewSet",
+        "file": "apps/api/plane/space/views/issue.py",
+        "line": 616,
+        "returns": [
+          "IssueVoteListPublicSerializer",
+          "IssueVoteSerializer"
+        ]
+      },
       "calls": [
         {
           "serializer": "IssueVoteSerializer",
           "method": "create",
           "file": "apps/api/plane/space/views/issue.py",
-          "line": 662,
+          "line": 678,
           "kwargs": {},
           "fields_arg": false,
           "expand_arg": false
@@ -113376,14 +113571,14 @@
     }
   ],
   "counts": {
-    "serializers": 227,
+    "serializers": 228,
     "codegen": {
-      "simple": 146,
+      "simple": 147,
       "dynamic": 16,
-      "v1": 42,
-      "manual": 23
+      "v1": 41,
+      "manual": 24
     },
-    "fields": 2888,
+    "fields": 2890,
     "views": 277,
     "views_with_explicit_calls": 141
   }

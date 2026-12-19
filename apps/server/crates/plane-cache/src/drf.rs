@@ -35,7 +35,8 @@
 //!     auth_header = None if request and request.user.is_anonymous else str(request.user.id) if user else None
 //!     key = generate_cache_key(custom_path, auth_header)
 //!     if multiple:
-//!         cache.delete_many(keys=cache.keys(f"*{key}*"))
+//!         escaped_key = re.sub(r"([*?\[\]\\])", r"\\\1", key)
+//!         cache.delete_pattern(f"*{escaped_key}*")
 //!     else:
 //!         cache.delete(key)
 //! ```
@@ -268,12 +269,26 @@ pub async fn store(
         .await
 }
 
+/// `re.sub(r"([*?\[\]\\])", r"\\\1", key)`: escape Redis glob
+/// metacharacters in the caller-controlled cache key before wrapping it.
+#[must_use]
+pub fn escape_glob(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    for ch in key.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// `invalidate_cache_directly`, returning how many keys were removed.
 ///
-/// With `multiple`, the deletion is `delete_many(keys(f"*{key}*"))`: every key
-/// whose name contains `<key>` anywhere, not just the ones for this path. With
-/// no match, `keys()` returns an empty list and `delete_many([])` returns 0
-/// **without issuing a Redis command** (`django_redis/client/default.py:527-548`).
+/// With `multiple`, the key is glob-escaped and `delete_pattern` scans for
+/// `*<escaped>*` with `SCAN COUNT 10`, deleting every match (django-redis
+/// collects the scan then deletes them in a pipeline). With no match nothing
+/// is deleted and 0 is returned.
 pub async fn invalidate(
     redis: &Redis,
     spec: &Invalidation<'_>,
@@ -282,7 +297,8 @@ pub async fn invalidate(
     let key = invalidation_key(spec, request);
     let client = Client::new(redis);
     if spec.multiple {
-        let keys = client.keys(&format!("*{key}*")).await?;
+        let pattern = format!("*{}*", escape_glob(&key));
+        let keys = client.scan_keys(&pattern, 10).await?;
         client.delete_many(&keys).await
     } else {
         client.delete(&key).await
@@ -348,6 +364,15 @@ mod tests {
         assert_eq!(
             response_cache_key(Some("/api/instances/"), false, &facts),
             "/api/instances/"
+        );
+    }
+
+    #[test]
+    fn multiple_invalidation_escapes_glob_characters() {
+        assert_eq!(escape_glob("a*b?c[d]e\\f"), "a\\*b\\?c\\[d\\]e\\\\f");
+        assert_eq!(
+            escape_glob("/api/workspaces/acme/labels/"),
+            "/api/workspaces/acme/labels/"
         );
     }
 

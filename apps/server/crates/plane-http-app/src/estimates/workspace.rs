@@ -5,11 +5,12 @@
 //! `plane.app.views.workspace.estimate.WorkspaceEstimatesEndpoint`
 //! (`GET /api/workspaces/{slug}/estimates/`).
 //!
-//! Python: `apps/api/plane/app/views/workspace/estimate.py:18-31`.
+//! Python: `apps/api/plane/app/views/workspace/estimate.py:18-44`.
 //! `WorkspaceEntityPermission`, `use_read_replica = true`, and
 //! `@cache_response(60 * 60 * 2)` with the decorator's defaults (key
 //! `request.get_full_path():<user id>`, value
-//! `{"data": serializer.data, "status": 200}`, two hours).
+//! `{"data": serializer.data, "status": 200}`, two hours). Project visibility
+//! follows the project list (`plane/app/views/workspace/estimate.py:26-44`).
 //!
 //! The stored value is DRF's `ReturnList` of **plain dicts** — the child
 //! serializer's `to_representation` returns a `dict`; only the list is a
@@ -39,12 +40,25 @@ pub fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
     Box::pin(async move {
         cache::cache_response(ctx, CACHE_SECONDS, None, true, || async move {
             let slug = ctx.kwarg("slug").ok_or(ViewError::Key)?;
-            ctx.user
+            let member_id = ctx
+                .user
                 .id()
                 .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
 
+            // `WorkspaceMember.objects.filter(...).values_list("role").first()`
+            // (`plane/app/views/workspace/estimate.py:26-30`).
+            let role_statement = queries::WORKSPACE_ROLE.prepare(client(ctx)?).await?;
+            let role: Option<i16> = client(ctx)?
+                .query_opt(&role_statement, &[&member_id, &slug])
+                .await?
+                .map(|row| row.get(0));
+            let is_admin = role == Some(20);
+            let include_public = role == Some(15);
+
             let statement = queries::WORKSPACE_ESTIMATES.prepare(client(ctx)?).await?;
-            let rows = client(ctx)?.query(&statement, &[&slug]).await?;
+            let rows = client(ctx)?
+                .query(&statement, &[&slug, &member_id, &include_public, &is_admin])
+                .await?;
             let mut estimates = Vec::with_capacity(rows.len());
             for row in &rows {
                 estimates.push(Estimate::from_row(row, 0)?);

@@ -105,9 +105,25 @@ impl InviteRecord {
         }
     }
 
+    /// `WorkspaceInvitationsViewset.get_serializer_class`: active workspace
+    /// admins only (`plane/app/views/workspace/invite.py:50-56`).
+    pub(crate) async fn is_workspace_admin(
+        client: &deadpool_postgres::Client,
+        slug: &str,
+        user: Uuid,
+    ) -> Result<bool, ViewError> {
+        let statement = client
+            .prepare_cached(queries::WORKSPACE_MEMBER_ADMIN_EXISTS.sql)
+            .await?;
+        Ok(client
+            .query_one(&statement, &[&user, &slug])
+            .await?
+            .try_get(0)?)
+    }
+
     /// `WorkSpaceMemberInvitePublicSerializer`
-    /// (`plane/app/serializers/workspace.py:112-139`).
-    fn public_serializer<'a>(
+    /// (`plane/app/serializers/workspace.py:158-180`).
+    pub(crate) fn public_serializer<'a>(
         &'a self,
         workspace: &'a plane_serializers::generated::app_workspace::WorkspaceLiteSerializer<'a>,
     ) -> WorkSpaceMemberInvitePublicSerializer<'a> {
@@ -116,7 +132,6 @@ impl InviteRecord {
             email: &self.model.email,
             workspace: Some(workspace),
             role: i64::from(self.model.role),
-            message: self.model.message.as_deref(),
             accepted: self.model.accepted,
             responded_at: self.model.responded_at,
             created_at: self.model.created_at,
@@ -131,7 +146,11 @@ impl InviteRecord {
 fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
         let slug = ctx.kwarg("slug").unwrap_or_default();
+        let user = ctx.user.id().ok_or(ViewError::Api(
+            plane_core::error::ApiError::NotAuthenticated,
+        ))?;
         let client = client(ctx)?;
+        let is_admin = InviteRecord::is_workspace_admin(client, slug, user).await?;
         let statement = client
             .prepare_cached(queries::INVITES_FOR_WORKSPACE.sql)
             .await?;
@@ -144,12 +163,23 @@ fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewErro
             .iter()
             .map(|record| record.workspace.serializer())
             .collect();
-        let serializers: Vec<_> = decoded
-            .iter()
-            .zip(workspaces.iter())
-            .map(|(record, workspace)| record.serializer(workspace))
-            .collect();
-        let body = rows::render_plain_list(ctx, &serializers)?;
+        // Non-admin members get `WorkSpaceMemberInvitePublicSerializer`
+        // (`invite.py:49-56`): no token, invite_link or message.
+        let body = if is_admin {
+            let serializers: Vec<_> = decoded
+                .iter()
+                .zip(workspaces.iter())
+                .map(|(record, workspace)| record.serializer(workspace))
+                .collect();
+            rows::render_plain_list(ctx, &serializers)?
+        } else {
+            let serializers: Vec<_> = decoded
+                .iter()
+                .zip(workspaces.iter())
+                .map(|(record, workspace)| record.public_serializer(workspace))
+                .collect();
+            rows::render_plain_list(ctx, &serializers)?
+        };
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -166,14 +196,22 @@ fn retrieve<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         let Ok(pk) = Uuid::parse_str(pk) else {
             return Err(rows::not_found());
         };
+        let user = ctx.user.id().ok_or(ViewError::Api(
+            plane_core::error::ApiError::NotAuthenticated,
+        ))?;
         let client = client(ctx)?;
         let statement = client.prepare_cached(queries::INVITE_BY_ID.sql).await?;
         let Some(row) = client.query_opt(&statement, &[&slug, &pk]).await? else {
             return rows::not_found_detail("WorkspaceMemberInvite");
         };
         let record = InviteRecord::from_row(&row)?;
+        let is_admin = InviteRecord::is_workspace_admin(client, slug, user).await?;
         let workspace = record.workspace.serializer();
-        let body = rows::render_plain(ctx, &record.serializer(&workspace))?;
+        let body = if is_admin {
+            rows::render_plain(ctx, &record.serializer(&workspace))?
+        } else {
+            rows::render_plain(ctx, &record.public_serializer(&workspace))?
+        };
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }

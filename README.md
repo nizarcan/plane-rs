@@ -15,7 +15,7 @@ on Plane.
 ## Which Plane it matches
 
 plane-rs corresponds to one upstream commit, recorded in [`UPSTREAM.toml`](./UPSTREAM.toml):
-`makeplane/plane@290383d7f9` (`v1.5.0-rc2`, 2026-11-13). The frontends in `apps/web`,
+`makeplane/plane@08190e956a` (`v1.5.2-106-g08190e956a`, 2026-12-19). The frontends in `apps/web`,
 `apps/space`, `apps/admin`, `apps/live` and `packages/` are that commit's code, unchanged.
 Moving to a newer Plane is a deliberate, verified step described in
 [`UPGRADING.md`](./UPGRADING.md).
@@ -57,7 +57,7 @@ are published for `linux/amd64` and `linux/arm64`.
   [`docker-compose.yml`](./docker-compose.yml).
 
 The migrator installs a fresh database, or upgrades an existing Plane database **only if it
-is exactly at the pinned migration set** (`v1.5.0-rc2`); it refuses older, newer and
+is exactly at the pinned migration set or at the previous released baseline** (`v1.5.2` upgrades `v1.5.0-rc2` databases); it refuses older, newer and
 unrecognised databases with a message saying what to do. Back up before pointing it at real
 data.
 
@@ -109,6 +109,12 @@ pins; each one is listed in [`apps/server/PROGRESS.md`](./apps/server/PROGRESS.m
 | [`RUST_REWRITE.md`](./RUST_REWRITE.md) | the original brief |
 
 ## Development
+
+The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml).
+Contributors who use [mise](https://mise.jdx.dev) can run `mise install` (and
+`mise trust` once per checkout or worktree) to get that toolchain with Cargo
+builds routed through [mbx](https://mr-boxington.jdx.dev), a shared compilation
+cache that collects old build output; plain `rustup` and `cargo` still work.
 
 See [`AGENTS.md`](./AGENTS.md) and [`apps/server/AGENTS.md`](./apps/server/AGENTS.md). In short:
 

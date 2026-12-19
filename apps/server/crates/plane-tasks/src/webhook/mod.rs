@@ -14,11 +14,15 @@
 //! # The delivery
 //!
 //! `pinned_fetch("POST", webhook.url, ..., headers=headers, json=payload,
-//! timeout=30)` (`:317-325`) never follows a redirect, resolves and pins the
-//! address, and raises `ValueError` for an invalid/blocked URL versus
-//! `requests.RequestException` for a transport failure. Those two land in
-//! different `except` branches with different `WebhookLog` rows, and only the
-//! `RequestException` one retries or deactivates the webhook.
+//! timeout=30, stream=True)` (`:333-342`) never follows a redirect, resolves
+//! and pins the address, and raises `ValueError` for an invalid/blocked URL
+//! versus `requests.RequestException` for a transport failure. The response
+//! body is streamed and capped at `MAX_WEBHOOK_RESPONSE_BYTES` (10 KiB) /
+//! `MAX_WEBHOOK_RESPONSE_SECONDS` (30 s), with `... [truncated]` appended when
+//! the cap hits; the task has a 120 s hard limit (`:244-247`). Those two
+//! exception classes land in different `except` branches with different
+//! `WebhookLog` rows, and only the `RequestException` one retries or
+//! deactivates the webhook.
 //!
 //! The body is `requests`' `json=payload` encoding: Python `json.dumps` with
 //! `", "`/`": "` separators and `ensure_ascii=True` ([`plane_serde::Dialect::
@@ -50,6 +54,7 @@ pub mod entity;
 pub(crate) mod pyrepr;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use deadpool_postgres::Client;
@@ -509,7 +514,34 @@ fn py_uuid(value: Option<&Json>) -> Option<Uuid> {
 }
 
 /// `webhook_send_task` (`webhook_task.py:242-389`).
+///
+/// The hard 120 second limit (`webhook_task.py:244-247`) kills a Celery child
+/// process; here the whole handler runs inside `tokio::time::timeout`.
 async fn handle_webhook_send(context: &TaskContext, job: JobContext) -> Result<(), HandlerError> {
+    match tokio::time::timeout(
+        WEBHOOK_TIME_LIMIT_SECONDS,
+        handle_webhook_send_inner(context, job),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!(
+                target: "plane.tasks",
+                task = WEBHOOK_SEND,
+                "webhook_send_task exceeded its 120 second hard time limit"
+            );
+            Err(HandlerError::fatal(
+                "webhook_send_task exceeded its 120 second hard time limit",
+            ))
+        }
+    }
+}
+
+async fn handle_webhook_send_inner(
+    context: &TaskContext,
+    job: JobContext,
+) -> Result<(), HandlerError> {
     let Some(args) = decode_send(&job.payload) else {
         // The first `try` covers argument decoding: any failure logs and
         // returns without a log row.
@@ -547,7 +579,7 @@ async fn handle_webhook_send(context: &TaskContext, job: JobContext) -> Result<(
                 &delivery,
                 &format!("{}", response.status),
                 &response.headers.python_dict_repr(),
-                &response.text(),
+                &response.body,
                 retries,
                 &args.event,
             )
@@ -603,6 +635,14 @@ async fn handle_webhook_send(context: &TaskContext, job: JobContext) -> Result<(
 
 /// `max_retries=5` (`webhook_task.py:239`).
 const MAX_RETRIES: i32 = 5;
+
+/// Limits on how much of a webhook response is read and stored in the webhook
+/// log (`webhook_task.py:85-87`).
+const MAX_WEBHOOK_RESPONSE_BYTES: usize = 10 * 1024;
+const MAX_WEBHOOK_RESPONSE_SECONDS: Duration = Duration::from_secs(30);
+
+/// The task's hard time limit (`webhook_task.py:246-247`).
+const WEBHOOK_TIME_LIMIT_SECONDS: Duration = Duration::from_secs(120);
 
 /// One prepared delivery: the ordered headers and the exact body bytes.
 struct Delivery {
@@ -684,20 +724,37 @@ enum FetchFailure {
     Other(String),
 }
 
+/// The response fields the webhook log stores, after the capped body read.
+struct WebhookResponse {
+    status: u16,
+    headers: plane_net::HeaderList,
+    body: String,
+}
+
+fn classify_fetch_error(error: &plane_net::FetchError) -> FetchFailure {
+    if error.is_value_error() {
+        FetchFailure::Value(error.message())
+    } else if error.is_request_exception() {
+        FetchFailure::Request(error.message())
+    } else {
+        FetchFailure::Other(error.message())
+    }
+}
+
 async fn deliver(
     context: &TaskContext,
     webhook: &Webhook,
     delivery: &Delivery,
-) -> Result<plane_net::PinnedResponse, FetchFailure> {
+) -> Result<WebhookResponse, FetchFailure> {
     let mut request = OutboundRequest::new();
     for (name, value) in &delivery.headers {
         request = request.header(name.clone(), value.clone());
     }
     request = request.body(delivery.body.clone());
     let policy = webhook_policy(&context.settings);
-    match context
+    let response = context
         .http
-        .fetch_once(
+        .fetch_once_stream(
             &preset::WEBHOOK,
             Method::POST,
             &policy,
@@ -705,12 +762,30 @@ async fn deliver(
             &request,
         )
         .await
-    {
-        Ok(response) => Ok(response),
-        Err(error) if error.is_value_error() => Err(FetchFailure::Value(error.message())),
-        Err(error) if error.is_request_exception() => Err(FetchFailure::Request(error.message())),
-        Err(error) => Err(FetchFailure::Other(error.message())),
+        .map_err(|error| classify_fetch_error(&error))?;
+    let status = response.status;
+    let headers = response.headers.clone();
+    // Only the start of the response body is kept for the webhook log
+    // (`webhook_task.py:342-344`).
+    let (body, truncated) = response
+        .read_capped_body(MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_RESPONSE_SECONDS)
+        .await
+        .map_err(|error| classify_fetch_error(&error))?;
+    Ok(WebhookResponse {
+        status,
+        headers,
+        body: response_body_text(&body, truncated),
+    })
+}
+
+/// `body.decode("utf-8", errors="replace") + ("... [truncated]" if truncated else "")`
+/// (`webhook_task.py:342-343`).
+fn response_body_text(body: &[u8], truncated: bool) -> String {
+    let mut text = String::from_utf8_lossy(body).into_owned();
+    if truncated {
+        text.push_str("... [truncated]");
     }
+    text
 }
 
 /// `WEBHOOK_ALLOWED_IPS`/`WEBHOOK_ALLOWED_HOSTS` (`plane/settings/common.py`),
@@ -1022,5 +1097,14 @@ mod tests {
             dict_repr(&[("Content-Type".to_string(), "application/json".to_string())]),
             "{'Content-Type': 'application/json'}"
         );
+    }
+
+    #[test]
+    fn response_caps_match_python_and_append_the_truncation_marker() {
+        assert_eq!(MAX_WEBHOOK_RESPONSE_BYTES, 10 * 1024);
+        assert_eq!(MAX_WEBHOOK_RESPONSE_SECONDS, Duration::from_secs(30));
+        assert_eq!(WEBHOOK_TIME_LIMIT_SECONDS, Duration::from_secs(120));
+        assert_eq!(response_body_text(b"\xffok", false), "\u{fffd}ok");
+        assert_eq!(response_body_text(b"body", true), "body... [truncated]");
     }
 }

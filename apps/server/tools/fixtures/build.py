@@ -2212,17 +2212,17 @@ class Fixture:
 
         pages: dict[str, Page] = {}
         page_specs = [
-            # key, name, access, locked, archived, parent, global
-            ("public", "Workspace Handbook", 0, False, None, None, False),
-            ("private", "Leadership Notes", 1, False, None, None, False),
-            ("locked", "Release Checklist", 0, True, None, None, False),
-            ("archived", "Old Roadmap", 0, False, -30, None, False),
-            ("parent", "Engineering Home", 0, False, None, None, False),
-            ("child", "Architecture", 1, False, None, "parent", False),
-            ("grandchild", "Data Model", 0, False, None, "child", True),
-            ("project", "Alpha Project Page", 0, False, None, None, False),
+            # key, name, access, locked, archived, global
+            ("public", "Workspace Handbook", 0, False, None, False),
+            ("private", "Leadership Notes", 1, False, None, False),
+            ("locked", "Release Checklist", 0, True, None, False),
+            ("archived", "Old Roadmap", 0, False, -30, False),
+            ("parent", "Engineering Home", 0, False, None, False),
+            ("child", "Architecture", 1, False, None, False),
+            ("grandchild", "Data Model", 0, False, None, True),
+            ("project", "Alpha Project Page", 0, False, None, False),
         ]
-        for key, name, access, locked, archived_days, parent_key, is_global in page_specs:
+        for key, name, access, locked, archived_days, is_global in page_specs:
             page = Page(
                 id=stable(f"page:{key}"),
                 workspace=ws,
@@ -2235,7 +2235,6 @@ class Fixture:
                 owned_by=users["admin"] if key != "private" else users["member"],
                 access=access,
                 color="#F59E0B",
-                parent=pages.get(parent_key) if parent_key else None,
                 archived_at=(base - timedelta(days=archived_days)).date() if archived_days is not None else None,
                 is_locked=locked,
                 view_props={"full_width": key == "public"},

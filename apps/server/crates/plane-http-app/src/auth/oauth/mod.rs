@@ -28,7 +28,8 @@
 //! * The space Gitea view concatenates the base and the path with no separator
 //!   on success but with `?` on every error (`views/space/gitea.py:49,101`).
 //! * No view reads `IS_*_ENABLED`; the providers gate on their own credentials
-//!   (`AUTH_FLOWS.md` §2i).
+//!   **and** the exact `IS_*_ENABLED == "1"` flag (`provider/oauth/*.py`,
+//!   `auth_flow/instance.rs`).
 
 use plane_drf::registry::{Registry, RegistryError};
 

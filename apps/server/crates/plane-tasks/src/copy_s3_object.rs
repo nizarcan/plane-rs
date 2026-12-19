@@ -30,11 +30,13 @@
 //!    `plane.utils.html_processor.strip_tags` and, because a task has no
 //!    current user, `BaseModel.save` writes `created_by_id`/`updated_by_id` as
 //!    NULL (`plane/db/models/base.py:23-44`).
-//! 4. `sync_with_external_service` (`:79-99`) POSTs `{description_html,
-//!    variant}` to `LIVE_URL/convert-document/` (`requests.post(json=…)`,
-//!    preset `LIVE_CONVERT`). A `200` stores the returned `description_json`
-//!    and base64-decoded `description_binary`; any other status or a missing
-//!    `LIVE_URL` stores nothing.
+//! 4. `sync_with_external_service` (`:69-92`) POSTs `{description_html,
+//!    variant}` to `LIVE_URL/convert-document/` (`requests.post(json=…,
+//!    headers={"live-server-secret-key": settings.LIVE_SERVER_SECRET_KEY},
+//!    timeout=30)`, preset `LIVE_CONVERT`). The variant is `"document"` for a
+//!    page and `"rich"` for an issue. A `200` stores the returned
+//!    `description_json` and base64-decoded `description_binary`; any other
+//!    status or a missing `LIVE_URL` stores nothing.
 //!
 //! Everything is inside `try`/`except Exception` (`:150-153`): the handler
 //! logs and succeeds. A `KeyError`/`TypeError` after the HTML save (a
@@ -488,9 +490,9 @@ async fn convert_document(
     let live = context.settings.urls.live_url.as_deref()?;
     let url = normalize_url_path(&format!("{live}/convert-document/"));
     let variant = if entity_name == "PAGE" {
-        "rich"
-    } else {
         "document"
+    } else {
+        "rich"
     };
     // `requests.post(json=…)`: `json.dumps` defaults (", "/": ", ensure_ascii)
     // and the JSON content type.
@@ -499,9 +501,11 @@ async fn convert_document(
         &json!({"description_html": description_html, "variant": variant}),
     )
     .ok()?;
-    let request = OutboundRequest::new()
-        .header("Content-Type", "application/json")
-        .body(body);
+    let mut request = OutboundRequest::new().header("Content-Type", "application/json");
+    if let Some(secret) = context.settings.urls.live_server_secret_key.as_deref() {
+        request = request.header("live-server-secret-key", secret);
+    }
+    let request = request.body(body);
     let response = match context
         .http
         .fetch(

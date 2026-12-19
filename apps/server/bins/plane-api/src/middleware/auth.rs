@@ -100,8 +100,13 @@ impl AuthContext {
         let is_admin_path = is_admin_path(&ctx.path);
         let name = cookie_name(settings, &ctx.path);
         let key = ctx.cookie(name).map(str::to_string);
+        let session = if is_admin_path {
+            SessionSlot::from_admin_cookie(key)
+        } else {
+            SessionSlot::from_cookie(key)
+        };
         Self {
-            session: SessionSlot::from_cookie(key),
+            session,
             csrf: CsrfSlot::new(CsrfState::default()),
             user: RequestUser::Anonymous,
             resolved: false,

@@ -27,7 +27,9 @@ pub const DRAFT_BY_ID_FOR_USER: &str = "SELECT created_at, updated_at, created_b
      external_source, external_id, type_id FROM draft_issues WHERE id = $1 \
      AND workspace_id = $2 AND created_by_id = $3 AND deleted_at IS NULL";
 
-/// `DraftIssue.objects.get(workspace__slug=slug, pk=pk)` on DELETE.
+/// `DraftIssue.objects.filter(workspace__slug=slug, pk=pk, created_by=request.user).first()`
+/// on DELETE (`plane/app/views/workspace/draft.py:235-243`); superseded by
+/// `DRAFT_BY_ID_FOR_USER`.
 pub const DRAFT_BY_ID: &str = "SELECT created_at, updated_at, created_by_id, updated_by_id, \
      deleted_at, id, workspace_id, project_id, parent_id, state_id, estimate_point_id, name, \
      description_json, description_html, description_stripped, description_binary, priority, \

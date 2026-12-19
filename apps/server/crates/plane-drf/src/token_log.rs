@@ -4,9 +4,13 @@
 
 //! `APITokenLogMiddleware` (`plane/middleware/logger.py:80-163`), layer 11.
 //!
-//! For **every** request carrying `X-Api-Key` — whatever the response, on any
-//! mount — the middleware builds one `api_activity_logs` row and enqueues
-//! `plane.bgtasks.logger_task.process_logs(log_data=…)` on Celery. The row has:
+//! For every request that **authenticated** with `X-Api-Key` — marked by
+//! `APIKeyAuthentication` after `validate_api_token` succeeds
+//! (`api_authentication.py:52-53`), whatever the response, on any mount — the
+//! middleware builds one `api_activity_logs` row and enqueues
+//! `plane.bgtasks.logger_task.process_logs(log_data=…)` on Celery. A merely
+//! present header (an invalid key, or a key on a path that never ran API-key
+//! authentication) produces no row. The row has:
 //!
 //! | Column | Value |
 //! | --- | --- |
@@ -17,12 +21,14 @@
 //! | `headers` | Python `dict.__repr__` of `request.headers`, with `x-api-key`, `authorization`, `cookie` replaced by `[REDACTED]` |
 //! | `body` / `response_body` | `_safe_decode_body`, below |
 //! | `response_code` | the status |
-//! | `ip_address` | `get_client_ip`: the first `X-Forwarded-For` entry, else `REMOTE_ADDR` (it ignores `NUM_PROXIES`) |
+//! | `ip_address` | `get_client_ip`: the `X-Forwarded-For` entry `NUM_PROXIES` from the right (validated as an IP), else `REMOTE_ADDR` |
 //! | `user_agent` | `User-Agent`, `NULL` when absent |
 //!
 //! `_safe_decode_body` returns `None` for no body, `"[Binary Content]"` for a
 //! PNG/JPEG/PDF signature, the UTF-8 text otherwise and
-//! `"[Could not decode content]"` on a decode error.
+//! `"[Could not decode content]"` on a decode error. A body longer than
+//! [`MAX_LOGGED_BODY_LENGTH`] characters is cut to that many characters plus
+//! [`TRUNCATION_MARKER`] (`logger.py:27-28,116-122`).
 //!
 //! ## Where the row goes, and what a failure does
 //!
@@ -38,10 +44,12 @@
 //! normally: the publisher is part of the process and this layer swallows its
 //! failures.
 //!
-//! The middleware runs for *every* mount, not just `/api/v1/`: a request with
-//! `X-Api-Key` to `/api/`, `/api/public/` or `/api/instances/` also produces a
-//! row in Django. The pipeline's layer 11 calls [`ApiTokenLog::build`] for every
-//! request that has the header, exactly as `__call__` does.
+//! The middleware runs for *every* mount, not just `/api/v1/`. A request that
+//! authenticated with `X-Api-Key` on `/api/`, `/api/public/` or
+//! `/api/instances/` also produces a row in Django. The pipeline's layer 11
+//! calls [`ApiTokenLog::build`] for every request, and `build` returns `None`
+//! unless the request carries a non-empty header *and* the authentication
+//! marker, exactly as `__call__` does.
 //!
 //! ## Rendering `headers` byte for byte
 //!
@@ -66,6 +74,12 @@ use plane_core::context::RequestContext;
 use plane_jobs::celery::Message;
 use plane_jobs::celery::args::TaskArg;
 use plane_jobs::celery::tasks::process_logs;
+
+/// `MAX_LOGGED_BODY_LENGTH` (`plane/middleware/logger.py:27`): the longest
+/// request or response body, in **characters** (Python `len`), kept in a log.
+pub const MAX_LOGGED_BODY_LENGTH: usize = 10 * 1024;
+/// `TRUNCATION_MARKER` (`plane/middleware/logger.py:28`).
+pub const TRUNCATION_MARKER: &str = "... [truncated]";
 
 /// One `api_activity_logs` row, as Python builds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +109,9 @@ impl ApiTokenLog {
         response_body: &[u8],
     ) -> Option<Self> {
         let api_key = ctx.header("x-api-key")?;
-        if api_key.is_empty() {
+        // `if not api_key or not getattr(request, "api_key_authenticated",
+        // False): return` (`logger.py:141-145`).
+        if api_key.is_empty() || !ctx.api_key_authenticated() {
             return None;
         }
         let request_body = ctx.body.as_deref();
@@ -173,7 +189,14 @@ pub fn safe_decode_body(content: Option<&[u8]>) -> Option<String> {
         return Some("[Binary Content]".to_string());
     }
     match std::str::from_utf8(content) {
-        Ok(text) => Some(text.to_string()),
+        Ok(text) => {
+            if text.chars().count() > MAX_LOGGED_BODY_LENGTH {
+                let prefix: String = text.chars().take(MAX_LOGGED_BODY_LENGTH).collect();
+                Some(format!("{prefix}{TRUNCATION_MARKER}"))
+            } else {
+                Some(text.to_string())
+            }
+        }
         Err(_) => Some("[Could not decode content]".to_string()),
     }
 }
@@ -293,6 +316,9 @@ mod tests {
         }
         let mut ctx = RequestContext::new(Method::POST, "/api/v1/x/", "a=1&b=2", map, None);
         ctx.body = body.map(<[u8]>::to_vec);
+        if ctx.header("x-api-key").is_some_and(|key| !key.is_empty()) {
+            ctx.mark_api_key_authenticated();
+        }
         ctx
     }
 
@@ -330,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn only_requests_with_an_api_key_are_logged() {
+    fn only_authenticated_requests_with_an_api_key_are_logged() {
         assert!(
             ApiTokenLog::build(
                 &settings("secret"),
@@ -349,6 +375,41 @@ mod tests {
                 b"{}"
             )
             .is_none()
+        );
+        // A non-empty header without the `api_key_authenticated` marker (an
+        // invalid key, or a route that never ran API-key authentication) is
+        // not logged (`logger.py:141-145`).
+        let mut unauthenticated = ctx(&[], None);
+        unauthenticated
+            .headers
+            .insert("x-api-key", HeaderValue::from_static("token"));
+        assert!(
+            !unauthenticated.api_key_authenticated(),
+            "a bare header does not mark authentication"
+        );
+        assert!(ApiTokenLog::build(&settings("secret"), &unauthenticated, 200, b"{}").is_none());
+        // Marked requests are logged.
+        let marked = ctx(&[("x-api-key", "token")], None);
+        assert!(ApiTokenLog::build(&settings("secret"), &marked, 200, b"{}").is_some());
+    }
+
+    #[test]
+    fn long_bodies_are_truncated_at_ten_kib_characters() {
+        let exact = "a".repeat(MAX_LOGGED_BODY_LENGTH);
+        assert_eq!(safe_decode_body(Some(exact.as_bytes())), Some(exact));
+        let long = "b".repeat(MAX_LOGGED_BODY_LENGTH + 1);
+        let decoded = safe_decode_body(Some(long.as_bytes())).expect("decoded");
+        assert_eq!(
+            decoded,
+            format!("{}{TRUNCATION_MARKER}", "b".repeat(MAX_LOGGED_BODY_LENGTH))
+        );
+        // Python `len` and slicing count characters, not bytes: 10241 `é`
+        // characters is over the limit, and exactly 10240 characters is kept.
+        let unicode_long = "é".repeat(MAX_LOGGED_BODY_LENGTH + 1);
+        let decoded = safe_decode_body(Some(unicode_long.as_bytes())).expect("decoded");
+        assert_eq!(
+            decoded,
+            format!("{}{TRUNCATION_MARKER}", "é".repeat(MAX_LOGGED_BODY_LENGTH))
         );
     }
 
@@ -378,7 +439,9 @@ mod tests {
         assert_eq!(log.body.as_deref(), Some("{\"a\":1}"));
         assert_eq!(log.response_body.as_deref(), Some("{\"ok\":true}"));
         assert_eq!(log.response_code, 201);
-        assert_eq!(log.ip_address.as_deref(), Some("203.0.113.7"));
+        // `get_client_ip` takes the `NUM_PROXIES`-th address from the right
+        // (default 1), not the client-controlled leftmost entry.
+        assert_eq!(log.ip_address.as_deref(), Some("10.0.0.1"));
         assert_eq!(log.user_agent.as_deref(), Some("test-agent"));
         assert!(log.headers.contains("'X-Api-Key': '[REDACTED]'"));
         assert!(log.headers.contains("'Authorization': '[REDACTED]'"));

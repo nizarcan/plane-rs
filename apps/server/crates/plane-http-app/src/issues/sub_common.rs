@@ -655,9 +655,10 @@ fn python_int(text: &str) -> Option<i64> {
 
 /// `PaginateCursor.from_string` + the arithmetic of `paginate`.
 ///
-/// The cursor is `"<page size>:<page>:<offset>"`, the page size is clamped to
-/// [`PAGINATOR_MAX_LIMIT`], and a non-positive page size is Python's
-/// `ZeroDivisionError` (a 500, not a 400 — nothing catches it).
+/// The cursor is `"<page size>:<page>:<offset>"`; malformed cursors, a
+/// non-positive page size and a negative page are DRF's `ParseError`
+/// (`{"detail": "Invalid cursor parameter."}`), and the page size is clamped to
+/// [`PAGINATOR_MAX_LIMIT`].
 pub fn global_page(cursor: Option<&str>, total_results: i64) -> Result<GlobalPage, ViewError> {
     let (requested_size, current_page) = match cursor {
         None => (PAGINATOR_MAX_LIMIT, 0),
@@ -668,18 +669,13 @@ pub fn global_page(cursor: Option<&str>, total_results: i64) -> Result<GlobalPag
             }
             let size = python_int(bits[0]).ok_or_else(invalid_cursor)?;
             let page = python_int(bits[1]).ok_or_else(invalid_cursor)?;
-            if python_int(bits[2]).is_none() {
+            if python_int(bits[2]).is_none() || size <= 0 || page < 0 {
                 return Err(invalid_cursor());
             }
             (size, page)
         }
     };
     let page_size = requested_size.min(PAGINATOR_MAX_LIMIT);
-    if page_size <= 0 {
-        return Err(ViewError::Unknown(
-            "ZeroDivisionError: division by zero in global_paginator.paginate".to_string(),
-        ));
-    }
     // `ceil(total_results / page_size)` in integer arithmetic.
     let total_pages = (total_results + page_size - 1) / page_size;
     let start_index = if current_page > 0 {
@@ -709,9 +705,11 @@ pub fn global_page(cursor: Option<&str>, total_results: i64) -> Result<GlobalPag
 }
 
 fn invalid_cursor() -> ViewError {
-    // `PaginateCursor.from_string` raises `ValueError`; no view catches it, so
-    // the request is a 500 (`plane/utils/global_paginator.py:23-33`).
-    ViewError::Unknown("ValueError: Invalid cursor format".to_string())
+    // `ParseError(detail="Invalid cursor parameter.")`
+    // (`plane/utils/global_paginator.py:41-44`).
+    ViewError::Api(plane_core::error::ApiError::ParseError(
+        "Invalid cursor parameter.".to_string(),
+    ))
 }
 
 #[cfg(test)]
@@ -740,19 +738,18 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_page_starts_at_the_first_result() {
-        let page = global_page(Some("1000:-1:0"), 3).expect("page");
-        assert_eq!(page.prev_cursor, "1000:-2:0");
-        assert_eq!(page.offset, 0);
-        assert_eq!(page.limit, 3);
-        assert!(!page.prev_page_results);
+    fn a_negative_page_is_a_parse_error() {
+        assert!(matches!(
+            global_page(Some("1000:-1:0"), 3),
+            Err(ViewError::Api(plane_core::error::ApiError::ParseError(_)))
+        ));
     }
 
     #[test]
-    fn a_zero_page_size_is_a_server_error() {
+    fn a_zero_page_size_is_a_parse_error() {
         assert!(matches!(
             global_page(Some("0:0:0"), 3),
-            Err(ViewError::Unknown(_))
+            Err(ViewError::Api(plane_core::error::ApiError::ParseError(_)))
         ));
     }
 
@@ -769,10 +766,13 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_cursor_is_a_server_error() {
+    fn a_malformed_cursor_is_a_parse_error() {
         for cursor in ["1:2", "a:0:0", "1:b:0", "1:0:c", "1:0:0:0"] {
             assert!(
-                matches!(global_page(Some(cursor), 1), Err(ViewError::Unknown(_))),
+                matches!(
+                    global_page(Some(cursor), 1),
+                    Err(ViewError::Api(plane_core::error::ApiError::ParseError(_)))
+                ),
                 "{cursor}"
             );
         }

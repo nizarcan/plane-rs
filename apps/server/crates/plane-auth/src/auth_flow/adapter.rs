@@ -24,13 +24,13 @@
 //! * `self.user_data["user"]` is dereferenced without a default at
 //!   `base.py:355-359`; a provider that omits `"user"` is a 500, not a
 //!   defaulted signup.
-//! * `process_workspace_project_invitations` builds `ProjectMember` rows
-//!   without `project_id` (`workspace_project_join.py:55-65`), which is
-//!   `NOT NULL`; any accepted project invite is a 500 after the workspace
-//!   memberships were already inserted (autocommit, no transaction).
 //! * The invite lookup in `__check_signup` is exact
 //!   (`base.py:108`), so `ENABLE_SIGNUP="0"` rejects a differently-cased
 //!   invite.
+//! * `process_workspace_project_invitations` only claims accepted invites when
+//!   the account's email is verified (`workspace_project_join.py:15-24`,
+//!   `can_claim_invites_by_email`), and writes the invite's `project_id`
+//!   (`:60`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -268,34 +268,131 @@ pub fn sanitize_email(email: Option<&Value>) -> Result<String, AdapterError> {
     Ok(email)
 }
 
-/// `Adapter.__check_signup` (`base.py:99-117`).
+/// `Adapter.__check_signup` + `__is_proven_invitee` (`base.py:99-132`).
 ///
 /// `enable_signup` is `get_configuration_value(...)[0] == "1"`; the caller
-/// resolves it (§2i; `ENABLE_SIGNUP="0"` disables). An invited address is
-/// allowed even when signup is disabled, and the lookup is exact.
+/// resolves it (§2i; `ENABLE_SIGNUP="0"` disables). With signup disabled only
+/// an invitee can sign up, and only by proving the address is theirs: a magic
+/// code or OAuth sign-up proves the mailbox and only needs the invite to
+/// exist, while a password sign-up must carry the invite link's `token` in
+/// `next_path` (`parse_qs(urlparse(next_path).query).get("token", [""])[0]`).
 ///
 /// # Errors
 ///
-/// [`AuthErrorCode::SignupDisabled`], or a database failure.
+/// [`AuthErrorCode::SignupDisabled`], a malformed `next_path` `ValueError`, or
+/// a database failure.
 pub async fn signup_allowed(
     client: &Client,
     email: &str,
     enable_signup: bool,
+    is_password_autoset: bool,
+    next_path: Option<&str>,
 ) -> Result<(), AdapterError> {
     if enable_signup {
         return Ok(());
     }
-    let statement = crate::queries::INVITE_EXISTS_FOR_EMAIL
-        .prepare(client)
-        .await?;
-    let row = client.query_one(&statement, &[&email]).await?;
-    if row.get::<_, bool>(0) {
+    let proven = if is_password_autoset {
+        let statement = crate::queries::INVITE_EXISTS_FOR_EMAIL
+            .prepare(client)
+            .await?;
+        let row = client.query_one(&statement, &[&email]).await?;
+        row.get::<_, bool>(0)
+    } else {
+        let token = invite_token_from_next_path(next_path)?;
+        if token.is_empty() {
+            false
+        } else {
+            let statement = crate::queries::INVITE_EXISTS_FOR_EMAIL_TOKEN
+                .prepare(client)
+                .await?;
+            let row = client.query_one(&statement, &[&email, &token]).await?;
+            row.get::<_, bool>(0)
+        }
+    };
+    if proven {
         return Ok(());
     }
     Err(AdapterError::Auth(AuthFlowError::with_email(
         AuthErrorCode::SignupDisabled,
         email,
     )))
+}
+
+/// `parse_qs(urlparse(next_path).query).get("token", [""])[0]`
+/// (`base.py:129-132`): the first non-blank `token` query value, percent-decoded
+/// with `+` as space (`parse_qsl`'s `keep_blank_values=False` default).
+fn invite_token_from_next_path(next_path: Option<&str>) -> Result<String, AdapterError> {
+    let Some(next_path) = next_path.filter(|value| !value.is_empty()) else {
+        return Ok(String::new());
+    };
+    let parsed = plane_net::pyurl::urlparse(next_path)
+        .map_err(|error| AdapterError::Internal(format!("ValueError: {}", error.message())))?;
+    for part in parsed.query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (raw_name, raw_value) = match part.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (part, ""),
+        };
+        let name = unquote_plus(raw_name);
+        if name != "token" {
+            continue;
+        }
+        let value = unquote_plus(raw_value);
+        if !value.is_empty() {
+            return Ok(value);
+        }
+    }
+    Ok(String::new())
+}
+
+/// `urllib.parse.unquote_plus` for a query component: `+` becomes a space,
+/// then UTF-8 percent-decoding with replacement.
+fn unquote_plus(value: &str) -> String {
+    plane_net::pyurl::unquote(&value.replace('+', " "))
+}
+
+/// `type(value).__name__`, for the `AttributeError` texts `user_data` can
+/// produce.
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// `self.user_data.get("user", {})` / `self.user_data.get("user")`: `None`
+/// means the key is absent (the caller decides whether that is `{}` or a
+/// `None.get` `AttributeError`); a present non-object raises Python's
+/// `AttributeError` on `.get`.
+fn profile_object(
+    user_data: &Value,
+) -> Result<Option<&serde_json::Map<String, Value>>, AdapterError> {
+    match user_data.get("user") {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(other) => Err(AdapterError::Internal(format!(
+            "AttributeError: '{}' object has no attribute 'get'",
+            json_type_name(other)
+        ))),
+    }
+}
+
+/// `self.user_data.get("user").get("is_password_autoset")` for an existing
+/// user: a missing `"user"` is `None.get` (`base.py:405`).
+fn profile_autoset_required(user_data: &Value) -> Result<bool, AdapterError> {
+    let Some(map) = profile_object(user_data)? else {
+        return Err(AdapterError::Internal(
+            "AttributeError: 'NoneType' object has no attribute 'get'".to_string(),
+        ));
+    };
+    Ok(truthy(map.get("is_password_autoset")))
 }
 
 /// `Adapter.validate_password` (`base.py:88-97`).
@@ -407,6 +504,9 @@ pub async fn save_user_data(
                 &user.last_login_uagent,
                 &user.is_active,
                 &user.updated_at,
+                &user.password,
+                &user.is_email_verified,
+                &user.is_password_autoset,
                 &user.id,
             ],
         )
@@ -475,9 +575,18 @@ impl AuthCallback for PostUserAuthWorkflow {
     }
 }
 
-/// `process_workspace_project_invitations` (`workspace_project_join.py:15-74`).
+/// `can_claim_invites_by_email(user)` (`workspace_project_join.py:15-24`):
+/// only a verified email can claim invites without the emailed invite token.
+#[must_use]
+pub fn can_claim_invites_by_email(user: &User) -> bool {
+    user.is_email_verified
+}
+
+/// `process_workspace_project_invitations` (`workspace_project_join.py:27-88`).
 ///
-/// Two `bulk_create(ignore_conflicts=True)` for workspace memberships, one for
+/// Returns immediately when the email is unverified
+/// (`workspace_project_join.py:30-32`). Two
+/// `bulk_create(ignore_conflicts=True)` for workspace memberships, one for
 /// project memberships, and `.delete()` on both invite querysets — a **soft**
 /// delete (`SoftDeletionQuerySet.delete`, `mixins.py:33-38`).
 ///
@@ -488,16 +597,18 @@ impl AuthCallback for PostUserAuthWorkflow {
 ///
 /// # Errors
 ///
-/// A database failure — including the `NOT NULL` violation the project-member
-/// insert always produces (see the module note).
+/// A database failure.
 pub async fn process_workspace_project_invitations(
     client: &Client,
     cache: Option<&plane_cache::Redis>,
     user: &User,
     timestamp: DateTime<Utc>,
 ) -> Result<InviteOutcome, AdapterError> {
-    let email = user.email.clone().unwrap_or_default();
     let mut outcome = InviteOutcome::default();
+    if !can_claim_invites_by_email(user) {
+        return Ok(outcome);
+    }
+    let email = user.email.clone().unwrap_or_default();
 
     // `WorkspaceMemberInvite.objects.filter(email=…, accepted=True)`.
     let statement = crate::queries::WORKSPACE_INVITES_FOR_EMAIL
@@ -588,7 +699,7 @@ pub async fn process_workspace_project_invitations(
     let project_member_statement = crate::queries::INSERT_PROJECT_MEMBER
         .prepare(client)
         .await?;
-    for (_invite_id, workspace_id, _project_id, role, created_by) in &project_invites {
+    for (_invite_id, workspace_id, project_id, role, created_by) in &project_invites {
         let role = if matches!(role, 5 | 15) { *role } else { 15 };
         let inserted = client
             .execute(
@@ -598,6 +709,7 @@ pub async fn process_workspace_project_invitations(
                     &timestamp,
                     &timestamp,
                     created_by,
+                    project_id,
                     workspace_id,
                     &user.id,
                     &role,
@@ -623,10 +735,13 @@ pub async fn process_workspace_project_invitations(
     Ok(outcome)
 }
 
-/// `Adapter.complete_login_or_signup` (`base.py:307-406`).
+/// `Adapter.complete_login_or_signup` (`base.py:315-436`).
 ///
-/// `enable_signup` is the resolved `ENABLE_SIGNUP == "1"` flag (§2i). The
-/// callback is `Some(PostUserAuthWorkflow)` for the app variants and `None` for
+/// `enable_signup` is the resolved `ENABLE_SIGNUP == "1"` flag (§2i), and
+/// `request_next_path` is `request.POST.get("next_path")` for the password
+/// sign-up proof (`base.py:129-132`; unused by magic/OAuth whose
+/// `is_password_autoset` is true). The callback is
+/// `Some(PostUserAuthWorkflow)` for the app variants and `None` for
 /// `/spaces/`.
 ///
 /// # Errors
@@ -638,6 +753,7 @@ pub async fn complete_login_or_signup(
     provider: &dyn AuthProvider,
     callback: Option<&dyn AuthCallback>,
     enable_signup: bool,
+    request_next_path: Option<&str>,
 ) -> Result<CompletedLogin, AdapterError> {
     let AdapterContext {
         client,
@@ -679,21 +795,30 @@ pub async fn complete_login_or_signup(
 
     let is_signup = user.is_none();
     if user.is_none() {
-        signup_allowed(client, &email, enable_signup).await?;
+        // `__is_proven_invitee`: `self.user_data.get("user", {}).get(...)`
+        // (`base.py:127-129`) — a missing `"user"` is `{}` (falsy), a present
+        // non-object is the `AttributeError` `.get` raises.
+        let proof_autoset = match profile_object(user_data)? {
+            Some(map) => truthy(map.get("is_password_autoset")),
+            None => false,
+        };
+        signup_allowed(
+            client,
+            &email,
+            enable_signup,
+            proof_autoset,
+            request_next_path,
+        )
+        .await?;
 
         // `self.user_data.get("user").get(...)`: a missing `"user"` is
         // `AttributeError: 'NoneType' object has no attribute 'get'`
-        // (`base.py:355-359`).
-        let Some(profile_data) = user_data.get("user") else {
+        // (`base.py:356-361`).
+        let Some(profile_data) = profile_object(user_data)? else {
             return Err(AdapterError::Internal(
                 "AttributeError: 'NoneType' object has no attribute 'get'".to_string(),
             ));
         };
-        if !profile_data.is_object() {
-            return Err(AdapterError::Internal(
-                "AttributeError: 'str' object has no attribute 'get'".to_string(),
-            ));
-        }
 
         let is_password_autoset = truthy(profile_data.get("is_password_autoset"));
         let password = if is_password_autoset {
@@ -790,6 +915,53 @@ pub async fn complete_login_or_signup(
         // `Profile.objects.create(user=user)`.
         insert_profile(client, &new_user).await?;
         user = Some(new_user);
+    } else if profile_autoset_required(user_data)? {
+        // A password sign-up never proved the mailbox, so its password may be
+        // someone else's. Instance admins are exempt: they set up the instance
+        // and sign in to it with that password (`base.py:405-418`).
+        let existing = user.as_mut().ok_or_else(|| {
+            AdapterError::Internal("complete_login_or_signup lost its user".to_string())
+        })?;
+        if !existing.is_email_verified
+            && !crate::account_claim::is_instance_admin(client, existing.id).await?
+        {
+            // `user.set_password(uuid.uuid4().hex)` then
+            // `user.save(update_fields=["password"])`: the new password is
+            // persisted on its own first, so the old one cannot open a session
+            // after the sessions are ended. `is_password_autoset` flips only at
+            // the final save, so set-password keeps refusing whoever is still
+            // signed in until then.
+            existing.password = make_password_async(Some(Uuid::new_v4().simple().to_string()))
+                .await
+                .map_err(AdapterError::internal)?;
+            // H30 runs before Django decides which columns to write
+            // (`plane/db/models/user.py:169-187`): the in-memory token rotates,
+            // but the UPDATE below writes only `password`.
+            let hook_now = now();
+            let prepared = user_hooks::before_save(
+                existing.email.as_deref(),
+                &existing.display_name,
+                existing.is_superuser,
+                existing.is_staff,
+                &existing.token,
+                existing.token_updated_at,
+                hook_now,
+            )
+            .map_err(|error| AdapterError::Internal(error.to_string()))?;
+            existing.email = Some(prepared.email);
+            existing.display_name = prepared.display_name;
+            existing.is_staff = prepared.is_staff;
+            existing.token = prepared.token;
+            existing.token_updated_at = prepared.token_updated_at;
+            let statement = crate::queries::UPDATE_USER_PASSWORD.prepare(client).await?;
+            client
+                .execute(&statement, &[&existing.id, &existing.password])
+                .await?;
+            crate::account_claim::end_unverified_access(client, existing.id).await?;
+            existing.is_password_autoset = true;
+        }
+        // A magic code or OAuth sign-in proves control of the mailbox.
+        existing.is_email_verified = true;
     }
 
     let mut user = user.ok_or_else(|| {
@@ -1022,6 +1194,9 @@ async fn save_synced_user(client: &Client, user: &mut User) -> Result<(), Adapte
                 &user.avatar,
                 &user.avatar_asset_id,
                 &user.updated_at,
+                &user.password,
+                &user.is_email_verified,
+                &user.is_password_autoset,
                 &user.id,
             ],
         )
@@ -1118,6 +1293,50 @@ mod tests {
             error.payload,
             vec![("email".to_string(), json!("not an email"))]
         );
+    }
+
+    #[test]
+    fn invite_token_is_extracted_from_next_path_like_parse_qs() {
+        assert_eq!(
+            invite_token_from_next_path(Some(
+                "/workspace-invitations/?invitation_id=abc&slug=acme&token=invite-token"
+            ))
+            .expect("token"),
+            "invite-token"
+        );
+        assert_eq!(
+            invite_token_from_next_path(Some("https://x.test/a?token=a%2Bb+c")).expect("token"),
+            "a+b c"
+        );
+        // `parse_qs`'s `keep_blank_values=False`: a blank `token=` is dropped,
+        // so the first non-blank value wins; no value yields "".
+        assert_eq!(
+            invite_token_from_next_path(Some("/a?token=&token=abc")).expect("token"),
+            "abc"
+        );
+        assert_eq!(
+            invite_token_from_next_path(Some("/a?token=")).expect("token"),
+            ""
+        );
+        assert_eq!(invite_token_from_next_path(Some("/a")).expect("token"), "");
+        assert_eq!(invite_token_from_next_path(None).expect("token"), "");
+        assert_eq!(invite_token_from_next_path(Some("")).expect("token"), "");
+    }
+
+    #[test]
+    fn profile_object_matches_the_python_get_chain() {
+        // `get("user", {})`: missing is an empty mapping; a present non-object
+        // is `AttributeError`.
+        let missing = json!({"email": "a@b.com"});
+        assert!(profile_object(&missing).expect("missing").is_none());
+        let object = json!({"user": {"is_password_autoset": true}});
+        let map = profile_object(&object).expect("object").expect("present");
+        assert!(truthy(map.get("is_password_autoset")));
+        assert!(profile_object(&json!({"user": null})).is_err());
+        assert!(profile_object(&json!({"user": "x"})).is_err());
+        assert!(profile_autoset_required(&missing).is_err());
+        assert!(!profile_autoset_required(&json!({"user": {}})).expect("false"));
+        assert!(profile_autoset_required(&object).expect("true"));
     }
 
     #[tokio::test]

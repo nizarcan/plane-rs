@@ -163,7 +163,9 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         // pk__in=issues).values_list("id", flat=True))` (`:270-277`).
         let requested = requested_issue_ids(data)?;
         let statement = queries::RELATION_ISSUES.prepare(client).await?;
-        let rows = client.query(&statement, &[&slug, &requested]).await?;
+        let rows = client
+            .query(&statement, &[&slug, &requested, &user])
+            .await?;
         let issues: Vec<IssueRef> = rows
             .iter()
             .map(IssueRef::decode)
@@ -298,6 +300,17 @@ pub fn remove_relation<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRes
             .get(0);
         if !live {
             return Ok(issue_not_found_response());
+        }
+
+        // The other side must be a work item the caller may view; a hidden
+        // one answers like a missing relation (`relation.py:329-335`).
+        let statement = queries::ISSUE_VISIBLE_BY_PK.prepare(client).await?;
+        let visible: bool = client
+            .query_one(&statement, &[&related_issue, &user])
+            .await?
+            .get(0);
+        if !visible {
+            return Ok(error_body(404, "Issue relation not found"));
         }
 
         // The two-direction lookup (`:327-332`). A `None` related issue is

@@ -98,6 +98,11 @@ pub struct IssueScopeFilter {
     pub predicate: Frag,
     /// Joins the predicate references, required in every statement.
     pub joins: Vec<(Relation, JoinKind)>,
+    /// Whether the grouped paginator's `count_filter` uses
+    /// `archived_at__isnull=False` (the archived-issues view,
+    /// `plane/app/views/issue/archive.py:173-180`) rather than `ISNULL` (the
+    /// live list, `plane/app/views/issue/base.py:360-367`).
+    pub archived_count: bool,
 }
 
 impl IssueScopeFilter {
@@ -105,6 +110,7 @@ impl IssueScopeFilter {
         Self {
             predicate,
             joins: Vec::new(),
+            archived_count: false,
         }
     }
 
@@ -113,6 +119,27 @@ impl IssueScopeFilter {
         self.joins.push((relation, kind));
         self
     }
+
+    /// Use `archived_at IS NOT NULL` in the grouped `count_filter`.
+    pub fn with_archived_count(mut self, archived: bool) -> Self {
+        self.archived_count = archived;
+        self
+    }
+}
+
+/// The grouped paginator's `COUNT(DISTINCT id) FILTER (…)` expression
+/// (`count_filter` in `IssueViewSet.list` / `IssueArchiveViewSet.list`).
+fn grouped_count_filter(scope: Option<&IssueScopeFilter>) -> Frag {
+    let archived = if scope.is_some_and(|scope| scope.archived_count) {
+        "IS NOT NULL"
+    } else {
+        "IS NULL"
+    };
+    Frag::raw(format!(
+        "COUNT(DISTINCT issues.id) FILTER (WHERE \
+         (intake_issues.status IN (1, -1, 2) OR intake_issues.id IS NULL) \
+         AND issues.archived_at {archived} AND NOT issues.is_draft) AS \"__count\""
+    ))
 }
 
 /// Everything one issue-list request needs.
@@ -511,14 +538,7 @@ impl IssueQuery {
         select.distinct = true;
         let mut projection = group.expression();
         projection.push_raw(" AS \"__group\"");
-        select.projection = vec![
-            projection,
-            Frag::raw(
-                "COUNT(DISTINCT issues.id) FILTER (WHERE \
-                 (intake_issues.status IN (1, -1, 2) OR intake_issues.id IS NULL) \
-                 AND issues.archived_at IS NULL AND NOT issues.is_draft) AS \"__count\"",
-            ),
-        ];
+        select.projection = vec![projection, grouped_count_filter(scope)];
         select.group_by = vec!["1".to_owned()];
         select.into_sql()
     }
@@ -546,15 +566,7 @@ impl IssueQuery {
         group_expr.push_raw(" AS \"__group\"");
         let mut sub_expr = sub_group.expression();
         sub_expr.push_raw(" AS \"__sub_group\"");
-        select.projection = vec![
-            group_expr,
-            sub_expr,
-            Frag::raw(
-                "COUNT(DISTINCT issues.id) FILTER (WHERE \
-                 (intake_issues.status IN (1, -1, 2) OR intake_issues.id IS NULL) \
-                 AND issues.archived_at IS NULL AND NOT issues.is_draft) AS \"__count\"",
-            ),
-        ];
+        select.projection = vec![group_expr, sub_expr, grouped_count_filter(scope)];
         select.group_by = vec!["1".to_owned(), "2".to_owned()];
         select.into_sql()
     }

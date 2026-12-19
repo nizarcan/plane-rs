@@ -68,16 +68,25 @@ use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_query::paginator::{Cursor, OffsetWindow};
 use plane_serializers::generated::api_project::{ProjectLiteSerializer, ProjectSerializer};
-use plane_serializers::generated::api_user::UserLiteSerializer;
 use plane_serializers::generated::api_workspace::WorkspaceLiteSerializer;
+use plane_serializers::v1::{UserLiteSerializer, V1Context};
 use plane_serializers::{DrfValue, Expansion, Expansions, FieldValue, PgJson, RenderCtx};
 use uuid::Uuid;
 
-use crate::common::{page, render::RequestRender};
+use crate::common::{
+    page,
+    render::{RequestRender, user_lite_context},
+};
 use crate::projects_queries as queries;
 
 /// `PROJECT_ORDER_BY_ALLOWLIST` (`plane/utils/order_queryset.py:57-63`).
-const PROJECT_ORDER_BY_ALLOWLIST: &[&str] = &["created_at", "updated_at", "name", "sort_order"];
+const PROJECT_ORDER_BY_ALLOWLIST: &[&str] =
+    &["created_at", "updated_at", "name", "network", "sort_order"];
+
+/// `PROJECT_ORDER_BY_ALLOWLIST - {"sort_order"}` for the lite list
+/// (`plane/api/views/project.py:449-453`): `Project` has no `sort_order`
+/// column, only the full list's per-member annotation.
+const PROJECT_LITE_ORDER_BY_ALLOWLIST: &[&str] = &["created_at", "updated_at", "name", "network"];
 
 /// `ALLOWED_PROJECT_SUMMARY_FIELDS` (`plane/api/views/project.py:708-717`).
 const SUMMARY_FIELDS: &[&str] = &[
@@ -231,11 +240,11 @@ pub(crate) fn error_body(status: u16, message: &str) -> ViewResponse {
     }
 }
 
-/// `sanitize_order_by(value, PROJECT_ORDER_BY_ALLOWLIST, default)`, as the SQL
-/// fragment the page statement appends.
-fn order_by_fragment(ctx: &ViewCtx<'_>, default: &str) -> String {
+/// `sanitize_order_by(value, allowlist, default)`, as the SQL fragment the
+/// page statement appends.
+fn order_by_fragment(ctx: &ViewCtx<'_>, allowlist: &[&str], default: &str) -> String {
     let raw = ctx.query().get("order_by").unwrap_or("");
-    let sanitized = sanitize_order_by(raw, default);
+    let sanitized = sanitize_order_by(raw, allowlist, default);
     let (bare, descending) = match sanitized.strip_prefix('-') {
         Some(rest) => (rest, true),
         None => (sanitized.as_str(), false),
@@ -250,7 +259,7 @@ fn order_by_fragment(ctx: &ViewCtx<'_>, default: &str) -> String {
 }
 
 /// `plane/utils/order_queryset.py:135-156`.
-fn sanitize_order_by(value: &str, default: &str) -> String {
+fn sanitize_order_by(value: &str, allowlist: &[&str], default: &str) -> String {
     if value.is_empty() {
         return default.to_string();
     }
@@ -258,7 +267,7 @@ fn sanitize_order_by(value: &str, default: &str) -> String {
         Some(rest) => (true, rest),
         None => (false, value),
     };
-    if bare.starts_with('-') || !PROJECT_ORDER_BY_ALLOWLIST.contains(&bare) {
+    if bare.starts_with('-') || !allowlist.contains(&bare) {
         return default.to_string();
     }
     if is_desc {
@@ -524,6 +533,7 @@ fn render_project(
     data: &ExpansionData,
     prepared: &RequestRender<'_>,
     requested: &[&str],
+    v1: V1Context,
 ) -> Result<Vec<u8>, ViewError> {
     let workspace = data.workspace.as_ref().map(LiteWorkspace::serializer);
     let mut lead = None;
@@ -564,7 +574,8 @@ fn render_project(
     let values = crate::common::render::expansions(requested, &resolved, |_| None);
     let render_ctx = prepared
         .render_ctx()
-        .with_expansions(Expansions::new(requested, &values));
+        .with_expansions(Expansions::new(requested, &values))
+        .with_v1(v1);
     plane_serializers::render(&row.serializer(), &render_ctx).map_err(ViewError::from)
 }
 
@@ -574,6 +585,7 @@ fn render_projects(
     data: &ExpansionData,
     prepared: &RequestRender<'_>,
     requested: &[&str],
+    v1: V1Context,
 ) -> Result<Vec<u8>, ViewError> {
     let serializers: Vec<ProjectSerializer<'_>> = rows.iter().map(ProjectRow::serializer).collect();
     if requested.is_empty() {
@@ -585,10 +597,53 @@ fn render_projects(
         if index != 0 {
             body.push(b',');
         }
-        body.extend_from_slice(&render_project(row, data, prepared, requested)?);
+        body.extend_from_slice(&render_project(row, data, prepared, requested, v1)?);
     }
     body.push(b']');
     Ok(body)
+}
+
+/// The request context the expanded `UserLiteSerializer`s read
+/// (`ProjectSerializer(..., context={"request": self.request})`). Only the
+/// member relation names in `requested` can serialize a user; a null relation
+/// or a self-only result never runs the workspace-role lookup.
+async fn expansion_v1_context(
+    ctx: &ViewCtx<'_>,
+    client: &Client,
+    requested: &[&str],
+    rows: &[ProjectRow],
+) -> Result<V1Context, ViewError> {
+    let viewer = ctx.user.id();
+    let mut serialized = false;
+    let mut has_other = false;
+    for row in rows {
+        for (name, id) in [
+            ("project_lead", row.project.project_lead_id),
+            ("default_assignee", row.project.default_assignee_id),
+            ("created_by", row.project.created_by_id),
+            ("updated_by", row.project.updated_by_id),
+        ] {
+            if !requested.contains(&name) {
+                continue;
+            }
+            if let Some(id) = id {
+                serialized = true;
+                if Some(id) != viewer {
+                    has_other = true;
+                }
+            }
+        }
+    }
+    if !serialized {
+        return Ok(V1Context::default());
+    }
+    if !has_other {
+        return Ok(match viewer {
+            Some(viewer) => V1Context::authenticated(viewer, false),
+            None => V1Context::default(),
+        });
+    }
+    user_lite_context(ctx, client).await
 }
 
 // ---------------------------------------------------------------------------
@@ -604,7 +659,7 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             .id()
             .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
         let client = plane_http_app::common::client(ctx)?;
-        let order = order_by_fragment(ctx, "sort_order");
+        let order = order_by_fragment(ctx, PROJECT_ORDER_BY_ALLOWLIST, "sort_order");
 
         let (mut rows, total, window, next, prev) = fetch_ordered_page(
             ctx,
@@ -622,8 +677,9 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
 
         let requested = ctx.expand().unwrap_or_default();
         let data = load_expansions(ctx, client, &rows, &requested).await?;
+        let v1 = expansion_v1_context(ctx, client, &requested, &rows).await?;
         let prepared = RequestRender::from_ctx(ctx);
-        let results = render_projects(&rows, &data, &prepared, &requested)?;
+        let results = render_projects(&rows, &data, &prepared, &requested, v1)?;
         Ok(page_envelope(
             total,
             &window,
@@ -667,8 +723,9 @@ pub fn detail_get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse
 
         let requested = ctx.expand().unwrap_or_default();
         let data = load_expansions(ctx, client, &rows, &requested).await?;
+        let v1 = expansion_v1_context(ctx, client, &requested, &rows).await?;
         let prepared = RequestRender::from_ctx(ctx);
-        let body = render_project(&rows[0], &data, &prepared, &requested)?;
+        let body = render_project(&rows[0], &data, &prepared, &requested, v1)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -734,7 +791,7 @@ pub fn list_lite<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
                 queries::PROJECT_LITE_COUNT_LIVE.sql,
             )
         };
-        let order = order_by_fragment(ctx, "-created_at");
+        let order = order_by_fragment(ctx, PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at");
 
         let (rows, total, window, next, prev) = fetch_ordered_page(
             ctx,
@@ -809,9 +866,13 @@ pub fn summary<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
             ctx.kwarg("project_id").ok_or(ViewError::Key)?,
         )?;
         let client = plane_http_app::common::client(ctx)?;
+        let user = ctx
+            .user
+            .id()
+            .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
 
         let project = client
-            .query_opt(queries::SUMMARY_PROJECT.sql, &[&project_id, &slug])
+            .query_opt(queries::SUMMARY_PROJECT.sql, &[&project_id, &slug, &user])
             .await
             .map_err(ViewError::from)?;
         let Some(project) = project else {
@@ -1800,15 +1861,46 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
                 .await
                 .map_err(db_message)?;
             // `ProjectMember.objects.create(project, request.user, role=20)`
-            // and the same for a different lead (`:244-259`).
+            // and the same for a different lead (`:244-259`), whose role is
+            // GUEST when the lead is a workspace guest.
             insert_project_member(client, &project, user, 20, user, now).await?;
             if let Some(lead) = project.project_lead_id
                 && lead != user
             {
-                insert_project_member(client, &project, lead, 20, user, now).await?;
+                let lead_is_guest: bool = client
+                    .query_one(
+                        queries::WORKSPACE_MEMBER_GUEST_EXISTS.sql,
+                        &[&workspace.id, &lead],
+                    )
+                    .await
+                    .map_err(ViewError::from)?
+                    .get(0);
+                let lead_role = if lead_is_guest { 5 } else { 20 };
+                insert_project_member(client, &project, lead, lead_role, user, now).await?;
             }
             // `State.objects.bulk_create(DEFAULT_STATES)` (`:261-275`).
-            insert_default_states(client, &project, user, now).await
+            insert_default_states(client, &project, user, now).await?;
+            // Same as PATCH: intake work items need the project's default
+            // intake to exist (`:279-284`).
+            if project.intake_view {
+                client
+                    .execute(
+                        plane_http_app::projects::queries::INTAKE_INSERT.sql,
+                        &[
+                            &now,
+                            &now,
+                            &Some(user),
+                            &None::<Uuid>,
+                            &Uuid::new_v4(),
+                            &project.id,
+                            &workspace.id,
+                            &format!("{} Intake", project.name),
+                        ],
+                    )
+                    .await
+                    .map_err(db_message)?;
+            }
+            Ok(())
         }
         .await;
         match outcome {
@@ -2682,4 +2774,52 @@ pub fn delete<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         .await?;
         Ok(ViewResponse::empty(204))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lite list drops `sort_order` from `PROJECT_ORDER_BY_ALLOWLIST`
+    /// (`plane/api/views/project.py:449-453`), so that ordering falls back to
+    /// its default `-created_at` while the full list still accepts it.
+    #[test]
+    fn lite_order_by_excludes_sort_order() {
+        assert_eq!(
+            sanitize_order_by("sort_order", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "-created_at"
+        );
+        assert_eq!(
+            sanitize_order_by(
+                "-sort_order",
+                PROJECT_LITE_ORDER_BY_ALLOWLIST,
+                "-created_at"
+            ),
+            "-created_at"
+        );
+        assert_eq!(
+            sanitize_order_by("name", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "name"
+        );
+        assert_eq!(
+            sanitize_order_by("-name", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "-name"
+        );
+        assert_eq!(
+            sanitize_order_by("bogus", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "-created_at"
+        );
+        assert_eq!(
+            sanitize_order_by("network", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "network"
+        );
+        assert_eq!(
+            sanitize_order_by("-network", PROJECT_LITE_ORDER_BY_ALLOWLIST, "-created_at"),
+            "-network"
+        );
+        assert_eq!(
+            sanitize_order_by("sort_order", PROJECT_ORDER_BY_ALLOWLIST, "sort_order"),
+            "sort_order"
+        );
+    }
 }

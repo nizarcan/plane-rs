@@ -12,6 +12,8 @@
 //! Django emits (HTTP_CONTRACT §1.1 is the list of observable consequences).
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use http::{HeaderMap, Method};
 
@@ -31,6 +33,8 @@ pub struct RequestContext {
     pub headers: HeaderMap,
     /// `REMOTE_ADDR`, when the server exposes it.
     pub peer_addr: Option<SocketAddr>,
+    /// `settings.REST_FRAMEWORK["NUM_PROXIES"]`, defaulting to one proxy hop.
+    pub num_proxies: Option<u16>,
     /// `request.is_secure()`: true when `X-Forwarded-Proto: https`, because
     /// `production.py:15` sets `SECURE_PROXY_SSL_HEADER`.
     pub is_secure: bool,
@@ -49,6 +53,12 @@ pub struct RequestContext {
     /// this; touching it marks the session accessed, exactly like Django's
     /// `SimpleLazyObject`.
     pub user: Option<UserId>,
+    /// `request._request.api_key_authenticated`, set by `APIKeyAuthentication`
+    /// after a valid token lookup so `APITokenLogMiddleware` logs only requests
+    /// that authenticated with an API key. Shared through the derive-`Clone`
+    /// handle the same way Django's DRF request and underlying HttpRequest
+    /// share one object.
+    api_key_authenticated: Arc<AtomicBool>,
 
     /// The raw request body, read by `RequestBodySizeLimitMiddleware` (§9.1) and
     /// reused by later layers (Django caches `request.body`).
@@ -72,14 +82,30 @@ impl RequestContext {
             query_string: query_string.into(),
             headers,
             peer_addr,
+            num_proxies: Some(1),
             is_secure,
             session_accessed: false,
             session_modified: false,
             csrf_cookie_needs_update: false,
             csrf_exempt: false,
             user: None,
+            api_key_authenticated: Arc::new(AtomicBool::new(false)),
             body: None,
         }
+    }
+
+    /// Mark `request.api_key_authenticated = True` after
+    /// `APIKeyAuthentication.validate_api_token` succeeds
+    /// (`plane/api/middleware/api_authentication.py:52`).
+    pub fn mark_api_key_authenticated(&self) {
+        self.api_key_authenticated.store(true, Ordering::SeqCst);
+    }
+
+    /// `getattr(request, "api_key_authenticated", False)`
+    /// (`plane/middleware/logger.py:141-145`).
+    #[must_use]
+    pub fn api_key_authenticated(&self) -> bool {
+        self.api_key_authenticated.load(Ordering::SeqCst)
     }
 
     /// A case-insensitive header lookup that returns the value as `&str`
@@ -122,16 +148,36 @@ impl RequestContext {
         self.user
     }
 
-    /// `plane/utils/ip_address.py:199-205` `get_client_ip`: the first
-    /// `X-Forwarded-For` entry verbatim, else `REMOTE_ADDR`. It deliberately
-    /// ignores `NUM_PROXIES` (ENV.md §2.6).
+    /// `settings.REST_FRAMEWORK["NUM_PROXIES"]` override (builder style).
+    #[must_use]
+    pub fn with_num_proxies(mut self, num_proxies: Option<u16>) -> Self {
+        self.num_proxies = num_proxies;
+        self
+    }
+
+    /// `plane/utils/ip_address.py:199-213` `get_client_ip`: the
+    /// `X-Forwarded-For` entry `NUM_PROXIES` from the right, validated as an
+    /// IP address; absent or invalid falls back to `REMOTE_ADDR`.
     pub fn client_ip(&self) -> Option<String> {
-        match self.header("x-forwarded-for") {
-            Some(forwarded) if !forwarded.is_empty() => {
-                Some(forwarded.split(',').next().unwrap_or(forwarded).to_string())
-            }
-            _ => self.remote_addr(),
+        let remote_addr = self.remote_addr();
+        let Some(forwarded) = self.header("x-forwarded-for") else {
+            return remote_addr;
+        };
+        let Some(num_proxies) = self.num_proxies.filter(|value| *value > 0) else {
+            return remote_addr;
+        };
+        if forwarded.is_empty() {
+            return remote_addr;
         }
+        let addresses: Vec<&str> = forwarded.split(',').map(str::trim).collect();
+        let index = addresses
+            .len()
+            .saturating_sub(usize::from(num_proxies).min(addresses.len()));
+        let ip = addresses[index];
+        if ip.parse::<IpAddr>().is_err() {
+            return remote_addr;
+        }
+        Some(ip.to_string())
     }
 
     /// `REMOTE_ADDR` as text, without the port.
@@ -251,6 +297,58 @@ mod tests {
         assert_eq!(context.cookie("broken"), None);
         assert_eq!(context.cookie("missing"), None);
         assert_eq!(ctx(&[]).cookie("session-id"), None);
+    }
+
+    #[test]
+    fn client_ip_uses_the_trusted_end_of_forwarded_for() {
+        let routed = |xff: Option<&str>| {
+            let mut map = HeaderMap::new();
+            if let Some(xff) = xff {
+                map.insert(
+                    http::header::HeaderName::from_static("x-forwarded-for"),
+                    http::HeaderValue::from_str(xff).unwrap(),
+                );
+            }
+            let remote: SocketAddr = "10.0.0.5:1234".parse().unwrap();
+            RequestContext::new(Method::GET, "/", "", map, Some(remote))
+        };
+        // Default NUM_PROXIES=1 selects the rightmost entry, validated.
+        assert_eq!(
+            routed(Some("1.1.1.1, 203.0.113.7")).client_ip().as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            routed(Some("1.1.1.1, not-an-ip")).client_ip().as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(
+            routed(Some("203.0.113.7")).client_ip().as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(routed(None).client_ip().as_deref(), Some("10.0.0.5"));
+        // NUM_PROXIES=2 takes the second from the right; more hops than entries takes the first.
+        assert_eq!(
+            routed(Some("1.1.1.1, 2.2.2.2, 3.3.3.3"))
+                .with_num_proxies(Some(2))
+                .client_ip()
+                .as_deref(),
+            Some("2.2.2.2")
+        );
+        assert_eq!(
+            routed(Some("1.1.1.1, 2.2.2.2"))
+                .with_num_proxies(Some(5))
+                .client_ip()
+                .as_deref(),
+            Some("1.1.1.1")
+        );
+        // Zero proxies ignores XFF.
+        assert_eq!(
+            routed(Some("1.1.1.1"))
+                .with_num_proxies(Some(0))
+                .client_ip()
+                .as_deref(),
+            Some("10.0.0.5")
+        );
     }
 
     // HTTP_CONTRACT §12.2: the exact identity table.

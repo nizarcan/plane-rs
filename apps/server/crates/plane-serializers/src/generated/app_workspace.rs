@@ -381,8 +381,6 @@ pub struct WorkSpaceMemberInvitePublicSerializer<'a> {
     pub workspace: Option<&'a crate::generated::app_workspace::WorkspaceLiteSerializer<'a>>,
     /// `role`: ChoiceField (source `role`).
     pub role: i64,
-    /// `message`: CharField (source `message`).
-    pub message: Option<&'a str>,
     /// `accepted`: BooleanField (source `accepted`).
     pub accepted: bool,
     /// `responded_at`: DateTimeField (source `responded_at`).
@@ -402,7 +400,6 @@ impl<'a> WorkSpaceMemberInvitePublicSerializer<'a> {
         "email",
         "workspace",
         "role",
-        "message",
         "accepted",
         "responded_at",
         "created_at",
@@ -436,9 +433,6 @@ impl<'a> crate::ser::DrfSerialize for WorkSpaceMemberInvitePublicSerializer<'a> 
         }
         if ctx.emits("role", Self::MODE) {
             obj.field_dyn("role", ctx, &self.role)?;
-        }
-        if ctx.emits("message", Self::MODE) {
-            obj.field_dyn("message", ctx, &self.message)?;
         }
         if ctx.emits("accepted", Self::MODE) {
             obj.field_dyn("accepted", ctx, &self.accepted)?;

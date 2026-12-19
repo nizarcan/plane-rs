@@ -141,119 +141,11 @@ fn body_truthy(value: &Body<'_>) -> bool {
     }
 }
 
-/// `type(value).__name__` for an `AttributeError`/`TypeError` message.
-fn python_type_name(value: &Json) -> &'static str {
-    match value {
-        Json::Null => "NoneType",
-        Json::Bool(_) => "bool",
-        Json::Int(_) => "int",
-        Json::Float(_) => "float",
-        Json::Str(_) => "str",
-        Json::List(_) => "list",
-        Json::Dict(_) => "dict",
-    }
-}
-
-/// `int(value)` (`member.py`'s role cap and `IntegerField.get_prep_value`).
-///
-/// A value Python's `int()` refuses is a 500 — the view has no `except`
-/// around the list comprehension (`invite.py:62`).
-fn python_int(value: &Json) -> Result<i64, ViewError> {
-    match value {
-        Json::Int(value) => value
-            .as_i64()
-            .ok_or_else(|| ViewError::Unknown("int() overflow".to_string())),
-        Json::Bool(value) => Ok(i64::from(*value)),
-        Json::Float(value) => Ok(*value as i64),
-        Json::Str(value) => value
-            .as_str()
-            .and_then(|text| text.trim().parse::<i64>().ok())
-            .ok_or_else(|| {
-                ViewError::Unknown(format!("ValueError: invalid literal for int(): {value:?}"))
-            }),
-        Json::Null | Json::List(_) | Json::Dict(_) => Err(ViewError::Unknown(
-            "TypeError: int() argument must be a string, bytes-like object or a real number"
-                .to_string(),
-        )),
-    }
-}
-
-/// Django's `CharField.get_prep_value` for an `__in` element (`str(value)`).
-///
-/// `None` stays SQL `NULL` (an `IN (NULL)` matches nothing); everything else
-/// goes through Python's `str()`, which is `repr()` for the containers.
-fn char_prep(value: &Json) -> Option<String> {
-    match value {
-        Json::Null => None,
-        Json::Str(text) => text.as_str().map(str::to_owned),
-        other => Some(write::repr::python_repr(other)),
-    }
-}
-
 /// `str.strip()` for the character classes CPython's `str.isspace()` accepts.
 fn python_strip(value: &str) -> &str {
     value.trim_matches(|character: char| {
         character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
     })
-}
-
-/// `django.core.validators.validate_email(value)` as a **tri-state**: `Ok(true)`
-/// valid, `Ok(false)` a `ValidationError` (the view's 400), `Err` the
-/// `TypeError`/`AttributeError` inside the validator (the family 500).
-///
-/// `EmailValidator.__call__` (`django/core/validators.py:255-273`) starts with
-/// `if not value or "@" not in value or len(value) > 320`, which for a non-string
-/// is a container test, a `TypeError` (numbers are not iterable) or a
-/// `AttributeError` at `value.rsplit` — never a `ValidationError`.
-fn django_validate_email(value: &Json) -> Result<bool, ViewError> {
-    match value {
-        Json::Str(text) => Ok(write::email::validate_email(text.as_str().unwrap_or(""))),
-        Json::Null => Ok(false),
-        Json::Bool(false) => Ok(false),
-        Json::Bool(true) => Err(ViewError::Unknown(
-            "TypeError: argument of type 'bool' is not iterable".to_string(),
-        )),
-        Json::Int(number) => {
-            if number.as_i64().is_some_and(|value| value == 0) {
-                Ok(false)
-            } else {
-                Err(ViewError::Unknown(
-                    "TypeError: argument of type 'int' is not iterable".to_string(),
-                ))
-            }
-        }
-        Json::Float(number) => {
-            if *number == 0.0 {
-                Ok(false)
-            } else {
-                Err(ViewError::Unknown(
-                    "TypeError: argument of type 'float' is not iterable".to_string(),
-                ))
-            }
-        }
-        // `"@" in value` then `len(value) > 320`, then `value.rsplit("@", 1)`.
-        Json::List(items) => {
-            if items.is_empty()
-                || !items
-                    .iter()
-                    .any(|item| matches!(item, Json::Str(text) if text.as_str() == Some("@")))
-                || items.len() > 320
-            {
-                return Ok(false);
-            }
-            Err(ViewError::Unknown(
-                "AttributeError: 'list' object has no attribute 'rsplit'".to_string(),
-            ))
-        }
-        Json::Dict(entries) => {
-            if entries.is_empty() || !entries.contains_key("@") || entries.len() > 320 {
-                return Ok(false);
-            }
-            Err(ViewError::Unknown(
-                "AttributeError: 'dict' object has no attribute 'rsplit'".to_string(),
-            ))
-        }
-    }
 }
 
 /// Django's `BooleanField.get_prep_value` (`django/db/models/fields/__init__.py`).
@@ -331,46 +223,35 @@ fn invite_token(raw: &Json, secret: &str) -> String {
     plane_auth::jwt::encode_hs256_value(&payload, secret)
 }
 
-/// `request.data.get("emails")` as the JSON values the comprehension iterates.
-///
-/// A form body is a string, and iterating it yields one-character strings with
-/// no `.get` (a 500); a bare number is not iterable (a 500); a JSON object
-/// iterates its keys, which are strings (a 500).
-fn email_items<'a>(value: &'a Body<'a>) -> Result<Vec<&'a Json>, ViewError> {
+/// `str(role).isdecimal()` from the create payload guard
+/// (`plane/app/views/workspace/invite.py:59-67`), returning the `int(role)` the
+/// cap compares. A JSON int is decimal unless negative; a JSON string must be
+/// all Unicode decimal digits; bool/float/null/containers are not.
+fn decimal_role(value: &Json) -> Option<i64> {
     match value {
-        Body::Json(Json::List(items)) => Ok(items.iter().collect()),
-        Body::Json(Json::Dict(_)) | Body::Json(Json::Str(_)) | Body::Form(_) => Err(
-            ViewError::Unknown("AttributeError: 'str' object has no attribute 'get'".to_string()),
-        ),
-        Body::Json(Json::Bool(_)) => Err(ViewError::Unknown(
-            "TypeError: 'bool' object is not iterable".to_string(),
-        )),
-        Body::Json(Json::Int(_)) => Err(ViewError::Unknown(
-            "TypeError: 'int' object is not iterable".to_string(),
-        )),
-        Body::Json(Json::Float(_)) => Err(ViewError::Unknown(
-            "TypeError: 'float' object is not iterable".to_string(),
-        )),
-        // Falsy, so the view answered 400 before this point.
-        Body::Json(Json::Null) | Body::Missing => Ok(Vec::new()),
+        Json::Int(number) => {
+            if number.is_negative() {
+                None
+            } else {
+                Some(number.as_i64().unwrap_or(i64::MAX))
+            }
+        }
+        Json::Str(text) => {
+            let value = text.as_str()?;
+            if !plane_core::py::is_decimal(value) {
+                return None;
+            }
+            Some(plane_core::py::int(value).unwrap_or(i64::MAX))
+        }
+        _ => None,
     }
 }
 
-/// `email.get("role", 5)` and Python's `int()` for every element, in order.
-fn email_roles(items: &[&Json]) -> Result<Vec<i64>, ViewError> {
-    let mut roles = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(entry) = item.as_dict() else {
-            return Err(ViewError::Unknown(format!(
-                "AttributeError: '{}' object has no attribute 'get'",
-                python_type_name(item)
-            )));
-        };
-        let default = Json::from(5i64);
-        let raw = entry.get("role").unwrap_or(&default);
-        roles.push(python_int(raw)?);
-    }
-    Ok(roles)
+/// One validated entry of `emails` in `WorkspaceInvitationsViewset.create`.
+struct ValidatedEmail<'a> {
+    item: &'a Json,
+    email: String,
+    role: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +289,60 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
         if !body_truthy(&emails_value) {
             return fail(400, "Emails are required");
         }
+        // Each entry is an object with an email and, optionally, an integer
+        // role (`invite.py:59-67`). This runs before the requester lookup.
+        let entries: Vec<ValidatedEmail<'_>> = match &emails_value {
+            Body::Json(Json::List(items)) => {
+                let mut entries = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(entry) = item.as_dict() else {
+                        return fail(
+                            400,
+                            "Emails must be a list of objects with an email and a role",
+                        );
+                    };
+                    let Some(Json::Str(email_text)) = entry.get("email") else {
+                        return fail(
+                            400,
+                            "Emails must be a list of objects with an email and a role",
+                        );
+                    };
+                    let Some(email) = email_text.as_str() else {
+                        return fail(
+                            400,
+                            "Emails must be a list of objects with an email and a role",
+                        );
+                    };
+                    let role = match entry.get("role") {
+                        None => 5,
+                        Some(raw) => match decimal_role(raw) {
+                            Some(role) => role,
+                            None => {
+                                return fail(
+                                    400,
+                                    "Emails must be a list of objects with an email and a role",
+                                );
+                            }
+                        },
+                    };
+                    entries.push(ValidatedEmail {
+                        item,
+                        email: email.to_owned(),
+                        role,
+                    });
+                }
+                entries
+            }
+            _ => {
+                return fail(
+                    400,
+                    "Emails must be a list of objects with an email and a role",
+                );
+            }
+        };
+
         // `WorkspaceMember.objects.get(workspace__slug=slug, member=request.user,
-        // is_active=True)` (`invite.py:59`) runs **before** the comprehension
-        // that iterates `emails`, so a missing membership outranks a
-        // non-iterable body.
+        // is_active=True)` (`invite.py:70-72`).
         let requesting_role = {
             let statement = shared_queries::WORKSPACE_MEMBER_ACTIVE
                 .prepare(client)
@@ -424,10 +355,11 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
             }
         };
 
-        // The cap comprehension (`invite.py:62-66`).
-        let items = email_items(&emails_value)?;
-        let roles = email_roles(&items)?;
-        if roles.iter().any(|role| *role > i64::from(requesting_role)) {
+        // The cap comprehension (`invite.py:74-78`).
+        if entries
+            .iter()
+            .any(|entry| entry.role > i64::from(requesting_role))
+        {
             return fail(400, "You cannot invite a user with higher role");
         }
 
@@ -445,19 +377,7 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
         // `WorkspaceMember.objects.filter(workspace_id=…,
         // member__email__in=[email.get("email") …], is_active=True)
         // .select_related("member", "member__avatar_asset")` (`invite.py:72-85`).
-        let emails: Vec<String> = {
-            let mut values = Vec::with_capacity(items.len());
-            for item in &items {
-                let Some(entry) = item.as_dict() else {
-                    return Err(ViewError::Unknown(format!(
-                        "AttributeError: '{}' object has no attribute 'get'",
-                        python_type_name(item)
-                    )));
-                };
-                values.extend(entry.get("email").and_then(char_prep));
-            }
-            values
-        };
+        let emails: Vec<String> = entries.iter().map(|entry| entry.email.clone()).collect();
 
         if !emails.is_empty() {
             let statement = queries_b::MEMBERS_BY_EMAIL.prepare(client).await?;
@@ -489,29 +409,19 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
         // The per-address loop (`invite.py:87-114`). `validate_email` and the
         // JWT run before the single `bulk_create`.
         let secret = ctx.settings.secret_key.value();
-        let mut invitations = Vec::with_capacity(items.len());
-        for (index, item) in items.iter().enumerate() {
-            let Some(entry) = item.as_dict() else {
-                return Err(ViewError::Unknown(format!(
-                    "AttributeError: '{}' object has no attribute 'get'",
-                    python_type_name(item)
-                )));
-            };
-            let missing = Json::Null;
-            let email_value = entry.get("email").unwrap_or(&missing);
-            if !django_validate_email(email_value)? {
+        let mut invitations = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if !write::email::validate_email(&entry.email) {
                 let message = format!(
                     "Invalid email - {} provided a valid email address is required to send the invite",
-                    write::repr::python_repr(item)
+                    write::repr::python_repr(entry.item)
                 );
                 return fail(400, &message);
             }
-            // Valid means a string (see `django_validate_email`).
-            let raw_email = email_value.as_str().unwrap_or_default();
             invitations.push(NewInvite {
-                email: python_strip(raw_email).to_lowercase(),
-                token: invite_token(item, secret),
-                role: roles[index],
+                email: python_strip(&entry.email).to_lowercase(),
+                token: invite_token(entry.item, secret),
+                role: entry.role,
             });
         }
 
@@ -709,10 +619,10 @@ fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse
             Err(errors) => return Ok(errors.into_response()),
         };
 
-        // The cap runs **after** validation, so an invalid role is the
-        // serializer's 400 even for a caller who could not grant it
-        // (`invite.py:139-148`).
-        if role > i64::from(requesting_role(client, slug, user).await?) {
+        // The cap runs **after** validation and covers both the current and the
+        // new role (`invite.py:139-150`).
+        let requester_role = requesting_role(client, slug, user).await?;
+        if role.max(i64::from(record.model.role)) > i64::from(requester_role) {
             return fail(400, "You cannot invite a user with higher role");
         }
 
@@ -734,7 +644,14 @@ fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse
             workspace: record.workspace,
         };
         let workspace = updated.workspace.serializer();
-        let body = rows::render_plain(ctx, &updated.serializer(&workspace))?;
+        // `self.get_serializer(workspace_member_invite).data` picks the public
+        // serializer for non-admin members (`invite.py:49-56,163`).
+        let is_admin = InviteRecord::is_workspace_admin(client, slug, user).await?;
+        let body = if is_admin {
+            rows::render_plain(ctx, &updated.serializer(&workspace))?
+        } else {
+            rows::render_plain(ctx, &updated.public_serializer(&workspace))?
+        };
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -756,6 +673,16 @@ fn destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
             return Err(ViewError::ObjectDoesNotExist);
         };
         let record = InviteRecord::from_row(&row)?;
+
+        // `WorkspaceInvitationsViewset.destroy` refuses to remove an invitation
+        // whose role is higher than the requester's (`invite.py:168-175`).
+        let requester_role = requesting_role(client, slug, user).await?;
+        if record.model.role > requester_role {
+            return fail(
+                400,
+                "You cannot remove an invitation with a role higher than yours",
+            );
+        }
 
         let now = write::now();
         write::soft_delete(
@@ -1005,5 +932,28 @@ pub mod join {
 
             message_body(200, "message", "Workspace Invitation Accepted")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(text: &str) -> Json {
+        plane_serde::pyjson::loads(text.as_bytes(), "utf-8").expect("json")
+    }
+
+    #[test]
+    fn decimal_role_matches_str_isdecimal_and_int() {
+        assert_eq!(decimal_role(&json("20")), Some(20));
+        assert_eq!(decimal_role(&json("\"20\"")), Some(20));
+        assert_eq!(decimal_role(&json("\"05\"")), Some(5));
+        assert_eq!(decimal_role(&json("\"٢٠\"")), Some(20));
+        assert_eq!(decimal_role(&json("0")), Some(0));
+        for bad in [
+            "-1", "true", "false", "20.0", "null", "\"-1\"", "\"\"", "\"2 0\"",
+        ] {
+            assert_eq!(decimal_role(&json(bad)), None, "{bad}");
+        }
     }
 }

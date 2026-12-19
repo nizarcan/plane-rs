@@ -585,12 +585,9 @@ fn account_serializer(account: &Account) -> AccountSerializer<'_> {
         updated_at: account.updated_at,
         provider_account_id: &account.provider_account_id,
         provider: &account.provider,
-        access_token: &account.access_token,
         access_token_expired_at: account.access_token_expired_at,
-        refresh_token: account.refresh_token.as_deref(),
         refresh_token_expired_at: account.refresh_token_expired_at,
         last_connected_at: account.last_connected_at,
-        id_token: &account.id_token,
         metadata: Some(PgJson::from_json_text(&account.metadata)),
         user: account.user_id,
     }
@@ -676,7 +673,12 @@ SELECT a.\"created_at\" AS a_created_at, a.\"updated_at\" AS a_updated_at, \
  LEFT JOIN workspaces cvw ON cvw.\"id\" = cv.\"workspace_id\" \
  LEFT JOIN file_assets lv ON lv.\"id\" = w.\"logo_asset_id\" \
  LEFT JOIN workspaces lvw ON lvw.\"id\" = lv.\"workspace_id\" \
- WHERE a.\"deleted_at\" IS NULL AND a.\"actor_id\" = $1";
+ WHERE a.\"deleted_at\" IS NULL AND a.\"actor_id\" = $1 \
+ AND EXISTS (SELECT 1 FROM project_members vpm \
+   JOIN projects vip ON vip.id = vpm.project_id \
+   WHERE vpm.project_id = i.\"project_id\" AND vpm.member_id = $1 \
+     AND vpm.deleted_at IS NULL AND vpm.is_active \
+     AND (vpm.role > 5 OR vip.guest_view_all_features OR i.\"created_by_id\" = $1))";
 
 /// One decoded activity row, owning the strings its nested serializers borrow.
 #[derive(Debug)]

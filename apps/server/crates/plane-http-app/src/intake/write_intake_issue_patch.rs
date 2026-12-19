@@ -365,15 +365,29 @@ impl PoppedBody {
     /// `list.pop`/`str.pop` is an `AttributeError` (a 500) before any query.
     fn new(ctx: &ViewCtx<'_>) -> Result<Self, ViewError> {
         match ctx.data()? {
-            Data::Json(Json::Dict(object)) => Ok(Self {
-                skip_activity: object
-                    .get("skip_activity")
-                    .is_some_and(write_support::truthy),
-                is_description_update: object
-                    .get("description_html")
-                    .is_some_and(|value| !value.is_null()),
-                issue: object.get("issue").cloned().unwrap_or(Json::Bool(false)),
-            }),
+            Data::Json(Json::Dict(object)) => {
+                let allowed = matches!(
+                    object.get("description_html"),
+                    Some(value) if !value.is_null()
+                ) && object.iter().all(|(key, _)| {
+                    matches!(
+                        key.as_str(),
+                        Some(
+                            "skip_activity"
+                                | "description_html"
+                                | "description_json"
+                                | "description_binary"
+                        )
+                    )
+                });
+                Ok(Self {
+                    skip_activity: object
+                        .get("skip_activity")
+                        .is_some_and(write_support::truthy),
+                    is_description_update: allowed,
+                    issue: object.get("issue").cloned().unwrap_or(Json::Bool(false)),
+                })
+            }
             Data::Json(other) => Err(ViewError::Unknown(format!(
                 "AttributeError: '{}' object has no attribute 'pop'",
                 python_type_name(other)
@@ -394,14 +408,26 @@ impl PoppedBody {
                     ));
                 }
                 let entries = form_entries(query);
+                // `skip_activity` only covers the editor's description
+                // migration, so it is ignored when any other field is sent
+                // (`plane/app/views/intake/base.py:338-343`).
+                let is_description_update =
+                    entries.iter().any(|entry| entry.key == "description_html")
+                        && entries.iter().all(|entry| {
+                            matches!(
+                                entry.key,
+                                "skip_activity"
+                                    | "description_html"
+                                    | "description_json"
+                                    | "description_binary"
+                            )
+                        });
                 Ok(Self {
                     // `dict.pop` on a `MultiValueDict` returns the stored list;
                     // `bool(["true"])`, `bool([""])` and a file part are all
                     // true.
                     skip_activity: entries.iter().any(|entry| entry.key == "skip_activity"),
-                    is_description_update: entries
-                        .iter()
-                        .any(|entry| entry.key == "description_html"),
+                    is_description_update,
                     issue: match entries.iter().find(|entry| entry.key == "issue") {
                         Some(entry) if entry.file => Json::List(vec![Json::Null]),
                         Some(_) => {
@@ -742,6 +768,26 @@ async fn prepare_intake(
         Ok(validated) => validated,
         Err(errors) => return Ok(Prepared::Invalid(errors.into_response())),
     };
+
+    // `IntakeIssueSerializer.validate_duplicate_to` (`intake.py:44-48`): a
+    // duplicate can only be a work item of the intake's own project.
+    if let Some(duplicate_to) = validated.uuid("duplicate_to")
+        && let Some(row) = client
+            .query_opt(
+                "SELECT project_id FROM issues WHERE id = $1 LIMIT 1",
+                &[&duplicate_to],
+            )
+            .await
+            .map_err(ViewError::from)?
+    {
+        let duplicate_project: Option<Uuid> = row.try_get(0).map_err(ViewError::from)?;
+        if duplicate_project != Some(link.project_id) {
+            return Ok(Prepared::Invalid(write::field_string_error(
+                "duplicate_to",
+                "Work item must belong to the same project",
+            )));
+        }
+    }
 
     // `if attrs.get("snoozed_till"): attrs["snoozed_till"] = snooze_day_start(
     // self.initial_data.get("snoozed_till"), self.instance.project_id) or

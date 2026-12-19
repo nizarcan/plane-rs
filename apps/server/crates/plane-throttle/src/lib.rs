@@ -36,6 +36,7 @@
 //!     user: &user,
 //!     headers,
 //!     remote_addr: Some("203.0.113.7"),
+//!     method: http::Method::GET,
 //!     asset_id: None,
 //!     scope_override: None,
 //! };

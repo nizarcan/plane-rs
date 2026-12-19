@@ -43,16 +43,18 @@
 //! **19 DELETE** (`v2.py:474-493`): get → accessible → may-modify → the entity
 //! delete → the two-column UPDATE. `request.data` is never read.
 //!
-//! ## `entity_identifier` defaults to `False`, not `None` (`:362`)
+//! ## `entity_identifier` defaults to `False`, not `None` (`v2.py:362`, `:466`)
 //!
-//! `False` reaches the FK column and `UUIDField.to_python(False)` is
-//! `uuid.UUID(int=False)`, i.e. the nil UUID (`django/db/models/fields/__init__.py`,
-//! `isinstance(False, int)`), so the INSERT violates the foreign key and the
-//! family handler answers 400 `{"error": "The payload is not valid"}` — after
-//! the type check, the workspace lookup and any `can_modify_asset` call. An
-//! explicit `null` writes `NULL` and succeeds. [`fk_uuid`] ports the whole
-//! `UUIDField` conversion including the empty-value rule Django's
-//! `ForeignKey.get_db_prep_save` applies (`""`, `[]`, `{}` → `NULL`).
+//! For FK columns other than `project_id`, `False` reaches the FK column and
+//! `UUIDField.to_python(False)` is `uuid.UUID(int=False)`, i.e. the nil UUID
+//! (`django/db/models/fields/__init__.py`, `isinstance(False, int)`), so the
+//! INSERT violates the foreign key and the family handler answers 400
+//! `{"error": "The payload is not valid"}`. A `PROJECT_COVER` is different:
+//! `asset.project_id = asset.project_id or get_entity_project_id(...)`
+//! (`v2.py:537-539`) replaces any falsy raw project id with `None` before
+//! saving, so an unbound cover succeeds. An explicit `null` writes `NULL`.
+//! [`fk_uuid`] ports the whole `UUIDField` conversion including
+//! `ForeignKey.get_db_prep_save`'s `None`/`""` → `NULL`.
 //!
 //! ## Entity side effects
 //!
@@ -164,28 +166,58 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
 
         let size_limit = size.min(ctx.settings.limits.file_size_limit);
         let workspace = lookup::workspace_by_slug(client, slug).await?;
+
+        // `entity_id_field = self.get_entity_id_field(
+        // entity_type=entity_type, entity_id=entity_identifier)` then
+        // `if not can_bind_asset(request.user, workspace.id, entity_id_field)`
+        // (`v2.py:509-515`). The workspace logo and draft kinds map to `{}`;
+        // the field name is also the FK column (`v2.py:351-379`).
+        let entity_field = entity_id_column(entity_type, false);
+        if !support::can_bind_asset(
+            client,
+            user,
+            workspace.id,
+            entity_field,
+            Some(&entity_identifier),
+            None,
+        )
+        .await?
+        {
+            return entities::invalid_entity_identifier();
+        }
+
         let asset_key = format!("{}/{}-{}", workspace.id, Uuid::new_v4().simple(), name);
 
         let mut asset = new_asset(&asset_key, &name, file_type, size_limit, entity_type, user)?;
-        // `**self.get_entity_id_field(entity_type=…, entity_id=entity_identifier)`
-        // (`v2.py:416`). The value may override the `workspace=` kwarg because
-        // Django's `Model.__init__` applies a leftover `<field>_id` kwarg last
-        // (see [`fk_uuid`]).
+        // `**entity_id_field` (`v2.py:521-529`). The raw value is stored on the
+        // instance and only converted by `save()`; a falsy `PROJECT_COVER`
+        // identifier is replaced with `None` by the line below before the
+        // INSERT (Django does not run UUIDField conversion on `False` there).
         asset.workspace_id = Some(workspace.id);
-        if let Some(column) = entity_id_column(entity_type, false) {
-            let value = fk_uuid(&entity_identifier)?;
+        if let Some(column) = entity_field {
+            let value = if column == "project_id" && !truthy(&entity_identifier) {
+                None
+            } else {
+                fk_uuid(&entity_identifier)?
+            };
             assign_entity_fk(&mut asset, column, value);
         }
 
         // "A cover bound to a project at upload time needs a project of this
-        // workspace that the caller administers" (`v2.py:419-424`). The check
+        // workspace that the caller administers" (`v2.py:531-536`). The check
         // is skipped when the raw `project_id` is falsy.
-        if entity_id_column(entity_type, false) == Some("project_id")
+        if entity_field == Some("project_id")
             && truthy(&entity_identifier)
             && !support::can_modify_asset(client, user, &asset).await?
         {
             return entities::no_permission();
         }
+        // Record the owning project of a bound issue, comment or page, after
+        // the cover check above (`v2.py:537-539`).
+        let owning_project =
+            support::get_entity_project_id(client, user, entity_field, Some(&entity_identifier))
+                .await?;
+        asset.project_id = asset.project_id.or(owning_project);
 
         insert_asset(client, &asset).await?;
 
@@ -318,7 +350,14 @@ pub(super) async fn entity_asset_save(
                 return Ok(());
             };
             if let Some(previous) = previous {
-                entities::asset_delete(client, previous, None, write::now()).await?;
+                entities::asset_delete_for_entity(
+                    client,
+                    previous,
+                    workspace_id,
+                    "WORKSPACE_LOGO",
+                    write::now(),
+                )
+                .await?;
             }
             let now = write::now();
             let statement = client
@@ -334,11 +373,21 @@ pub(super) async fn entity_asset_save(
             let Some(project_id) = asset.project_id else {
                 return Ok(());
             };
-            let Some(project) = project_cover(client, project_id, asset.workspace_id).await? else {
+            let Some(workspace_id) = asset.workspace_id else {
+                return Ok(());
+            };
+            let Some(project) = project_cover(client, project_id, Some(workspace_id)).await? else {
                 return Ok(());
             };
             if let Some(previous) = project.cover_image_asset_id {
-                entities::asset_delete(client, previous, None, write::now()).await?;
+                entities::asset_delete_for_entity(
+                    client,
+                    previous,
+                    workspace_id,
+                    "PROJECT_COVER",
+                    write::now(),
+                )
+                .await?;
             }
             let now = write::now();
             let identifier = plane_db::hooks::project::before_update(&project.identifier);
@@ -560,7 +609,8 @@ pub fn size_arg(data: &Data, default: i64) -> Result<i64, ViewError> {
 /// asset with no FK at all.
 pub fn entity_id_column(entity_type: &str, draft_aware: bool) -> Option<&'static str> {
     match entity_type {
-        "WORKSPACE_LOGO" => Some("workspace_id"),
+        // A workspace logo has no entity field: its workspace is always the URL
+        // workspace (`v2.py:352`, `:704`, `:985`).
         "PROJECT_COVER" => Some("project_id"),
         "USER_AVATAR" | "USER_COVER" => Some("user_id"),
         "ISSUE_ATTACHMENT" | "ISSUE_DESCRIPTION" => Some("issue_id"),
@@ -589,8 +639,8 @@ pub fn assign_entity_fk(asset: &mut FileAsset, column: &str, value: Option<Uuid>
 /// `UUIDField.get_db_prep_save` for a `ForeignKey`, i.e. what Django does with
 /// the raw `entity_identifier` when the row is inserted.
 ///
-/// * `None`, `""`, `[]` and `{}` are `ForeignKey.get_db_prep_save`'s empty
-///   values → `NULL`;
+/// * `None` and `""` are `ForeignKey.get_db_prep_save`'s empty values →
+///   `NULL`; a list or dict is Django's `ValidationError`;
 /// * a `str` goes through `uuid.UUID(hex=…)` — the three forms
 ///   `Uuid::parse_str` accepts; anything else is Django's `ValidationError`
 ///   (`400 {"error": "Please provide valid detail"}`, `base.py:216-220`);
@@ -610,8 +660,9 @@ pub fn fk_uuid(value: &Json) -> Result<Option<Uuid>, ViewError> {
                 .and_then(|text| Uuid::parse_str(text).ok())
                 .map_or(Err(ViewError::Validation), |uuid| Ok(Some(uuid)))
         }
-        Json::List(items) if items.is_empty() => Ok(None),
-        Json::Dict(map) if map.is_empty() => Ok(None),
+        // `ForeignKey.get_db_prep_save` only maps `None` and `""` to NULL;
+        // `UUIDField.to_python` raises Django's ValidationError for a list or
+        // dict (the family's 400 `Please provide valid detail`).
         Json::List(_) | Json::Dict(_) => Err(ViewError::Validation),
         Json::Bool(value) => Ok(Some(Uuid::from_u128(u128::from(*value)))),
         Json::Int(value) => {

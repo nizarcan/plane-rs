@@ -7241,13 +7241,6 @@ static PAGES_COLUMNS: &[ColumnMeta] = &[
         rust_type: "String",
     },
     ColumnMeta {
-        field: "parent",
-        column: "parent_id",
-        pg_type: PgType::Uuid,
-        nullable: true,
-        rust_type: "Option<Uuid>",
-    },
-    ColumnMeta {
         field: "archived_at",
         column: "archived_at",
         pg_type: PgType::Date,
@@ -12704,7 +12697,7 @@ pub static MODELS: &[ModelMeta] = &[
         module: "page",
         primary_key: "id",
         soft_delete: true,
-        column_count: 26,
+        column_count: 25,
         ordering: Page::ORDER_BY,
         columns_sql: Page::COLUMNS,
         columns: PAGES_COLUMNS,

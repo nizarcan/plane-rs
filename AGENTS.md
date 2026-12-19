@@ -68,6 +68,32 @@ The differential harness needs the dev stack (`apps/server/dev/up.sh`) and the
 oracle. The generators under `apps/server/tools/` are run with the oracle's
 interpreter; each documents its `--check` and its environment.
 
+## Disk use
+
+Builds go through [mbx](https://mr-boxington.jdx.dev), enabled for mise users
+by `.mise.toml` (run `mise trust` once in each new checkout or worktree, or
+mise refuses to run `cargo` there). It keeps compiled work in one shared store,
+cleans old build outputs on its own, and reuses compiler results across
+checkouts. Plain `cargo` still works for contributors who do not use mise or
+mbx; the toolchain is pinned in `rust-toolchain.toml` either way. In a
+non-interactive shell where mise is not activated, run `mise exec -- cargo ...`
+or call `mbx ...` directly.
+
+- Give each worktree and each parallel agent its own target directory. A
+  worktree's own `apps/server/target/` is enough; a second build in the same
+  checkout uses `CARGO_TARGET_DIR=target/<name>` from `apps/server`. Never
+  point builds at a shared target directory: Cargo's lock serializes them; one
+  worktree's test run can execute another's binary, and the store already
+  shares compiled outputs.
+- Never vary `codegen-units` or other compiler flags per agent. Each variant
+  is a separate cache entry and fills the disk.
+- Do not `cargo clean` to save space. `mbx gc --dry-run` previews collection
+  and `mbx gc` runs it now; `mbx cache stats` shows what is held.
+- When a build is colder than expected, `mbx explain --last` says what missed
+  the cache and why.
+- Keep build output and large scratch files in the ignored target directories
+  or your user cache, not `/tmp`.
+
 ## Rules that do not bend
 
 1. **Do not edit the verbatim upstream paths.** A frontend or `packages/` change

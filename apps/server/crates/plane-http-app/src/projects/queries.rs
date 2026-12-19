@@ -977,6 +977,8 @@ pub static ALL_QUERIES: &[&Query] = &[
     &RELATED_USER_EXISTS,
     &RELATED_FILE_ASSET_EXISTS,
     &RELATED_ESTIMATE_EXISTS,
+    &RELATED_ESTIMATE_PROJECT,
+    &RELATED_FILE_ASSET_OWNER,
     &RELATED_STATE_EXISTS,
     &WORKSPACE_LOGO_ASSET,
     &DEFAULT_INTAKE_EXISTS,
@@ -1232,6 +1234,27 @@ plane_query! {
     RELATED_ESTIMATE_EXISTS = "projects_related_estimate_exists",
     "SELECT 1 AS \"exists\" FROM estimates WHERE id = $1 AND deleted_at IS NULL LIMIT 1",
     [("exists", Int4)]
+}
+
+plane_query! {
+    /// `ProjectSerializer.validate_estimate` reads `value.project_id` off the
+    /// `Estimate` row DRF's `PrimaryKeyRelatedField` loaded
+    /// (`plane/app/serializers/project.py:44-48`). Bind order: `$1` estimate id.
+    RELATED_ESTIMATE_PROJECT = "projects_related_estimate_project",
+    "SELECT e.project_id FROM estimates e WHERE e.id = $1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `ProjectSerializer.validate_cover_image_asset` reads `value.project_id`
+    /// and `value.entity_type` off the `FileAsset` row
+    /// (`plane/app/serializers/project.py:66-75`). Bind order: `$1` asset id.
+    RELATED_FILE_ASSET_OWNER = "projects_related_file_asset_owner",
+    "SELECT a.project_id, a.entity_type FROM file_assets a WHERE a.id = $1",
+    [
+        ("project_id", Uuid),
+        ("entity_type", Varchar),
+    ]
 }
 
 plane_query! {

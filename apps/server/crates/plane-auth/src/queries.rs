@@ -306,16 +306,29 @@ plane_query! {
 
 plane_query! {
     /// `Adapter.save_user_data` (`adapter/base.py:231-251`) + H30 + `auto_now`:
-    /// only the columns the method and the hook change are written. Django's
-    /// full `save()` rewrites every column with its unchanged value, which is
-    /// not observable; the audit column `updated_at` moves.
+    /// the columns the method and the hook change, plus the account-claim
+    /// columns `complete_login_or_signup` assigns before the full `save()`
+    /// (`password`, `is_email_verified`, `is_password_autoset`,
+    /// `adapter/base.py:405-418`). Django's full `save()` rewrites every column
+    /// with its unchanged value, which is not observable; the audit column
+    /// `updated_at` moves.
     UPDATE_USER_LOGIN = "auth_update_user_login",
     "UPDATE users SET \
      email = $1, display_name = $2, is_staff = $3, token = $4, token_updated_at = $5, \
      avatar = $6, avatar_asset_id = $7, last_active = $8, last_login_time = $9, \
      last_login_medium = $10, last_login_ip = $11, last_login_uagent = $12, \
-     is_active = $13, updated_at = $14 \
-     WHERE id = $15",
+     is_active = $13, updated_at = $14, password = $15, is_email_verified = $16, \
+     is_password_autoset = $17 \
+     WHERE id = $18",
+    []
+}
+
+plane_query! {
+    /// `user.save(update_fields=["is_email_verified"])` (`password_management.py`
+    /// 176/167): exactly one column moves; H30 runs in memory only
+    /// (`plane/db/models/user.py:169-187`).
+    UPDATE_USER_EMAIL_VERIFIED = "auth_update_user_email_verified",
+    "UPDATE users SET is_email_verified = $2 WHERE id = $1",
     []
 }
 
@@ -333,23 +346,55 @@ plane_query! {
 plane_query! {
     /// `sync_user_data`'s trailing `user.save()` (`adapter/base.py:303-304`),
     /// before `save_user_data` runs its own full save. The columns the sync
-    /// assigns plus H30 and `auto_now`.
+    /// assigns plus H30, `auto_now`, and the account-claim fields an earlier
+    /// branch may have set (`password`, `is_email_verified`,
+    /// `is_password_autoset`), because a full Django save writes every column.
     UPDATE_USER_SYNC = "auth_update_user_sync",
     "UPDATE users SET \
      email = $1, display_name = $2, is_staff = $3, token = $4, token_updated_at = $5, \
-     first_name = $6, last_name = $7, avatar = $8, avatar_asset_id = $9, updated_at = $10 \
-     WHERE id = $11",
+     first_name = $6, last_name = $7, avatar = $8, avatar_asset_id = $9, updated_at = $10, \
+     password = $11, is_email_verified = $12, is_password_autoset = $13 \
+     WHERE id = $14",
     []
 }
 
 plane_query! {
-    /// `WorkspaceMemberInvite.objects.filter(email=email).exists()` in
-    /// `__check_signup` (`adapter/base.py:108`): exact email, and the default
-    /// manager hides soft-deleted invites. This is an **unconditional** check,
-    /// even when `ENABLE_SIGNUP` is `"1"`.
+    /// `Adapter.__is_proven_invitee`'s `invites.exists()` for a provider that
+    /// proves the mailbox (`adapter/base.py:121-132`): exact email, and the
+    /// default manager hides soft-deleted invites.
     INVITE_EXISTS_FOR_EMAIL = "auth_invite_exists_for_email",
     "SELECT EXISTS (SELECT 1 FROM workspace_member_invites \
      WHERE email = $1 AND deleted_at IS NULL) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `Adapter.__is_proven_invitee`'s password sign-up proof:
+    /// `invites.filter(token=token).exists()` (`adapter/base.py:129-132`).
+    INVITE_EXISTS_FOR_EMAIL_TOKEN = "auth_invite_exists_for_email_token",
+    "SELECT EXISTS (SELECT 1 FROM workspace_member_invites \
+     WHERE email = $1 AND token = $2 AND deleted_at IS NULL) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `end_unverified_access`'s `APIToken.objects.filter(user=user,
+    /// is_active=True).update(is_active=False)`
+    /// (`authentication/utils/account_claim.py:10-15`): a queryset update
+    /// writes only `is_active`, with no `updated_at` movement.
+    DEACTIVATE_API_TOKENS_FOR_USER = "auth_deactivate_api_tokens_for_user",
+    "UPDATE api_tokens SET is_active = FALSE \
+     WHERE user_id = $1 AND is_active = TRUE AND deleted_at IS NULL",
+    []
+}
+
+plane_query! {
+    /// `InstanceAdmin.objects.filter(user=user).exists()`
+    /// (`authentication/adapter/base.py:408`, `views/app/password_management.py:165`):
+    /// `InstanceAdmin` is a `BaseModel`, so the manager hides soft-deleted rows.
+    INSTANCE_ADMIN_EXISTS_FOR_USER_ID = "auth_instance_admin_exists_for_user_id",
+    "SELECT EXISTS (SELECT 1 FROM instance_admins \
+     WHERE user_id = $1 AND deleted_at IS NULL) AS \"exists\"",
     [("exists", Bool)]
 }
 
@@ -463,20 +508,17 @@ plane_query! {
 
 plane_query! {
     /// `ProjectMember.objects.bulk_create([...], ignore_conflicts=True)`
-    /// (`workspace_project_join.py:55-65`).
-    ///
-    /// **Upstream bug, ported as-is:** the list omits `project_id`, which is
-    /// `NOT NULL` (`ProjectBaseModel.project`, `project.py:231`), and
-    /// `bulk_create` bypasses `ProjectBaseModel.save`'s
-    /// `self.workspace = self.project.workspace`. Any accepted project invite
-    /// therefore raises `IntegrityError` and the signup/login is a 500, after
-    /// the workspace memberships above have already been committed.
+    /// (`workspace_project_join.py:55-67`): `project_id` is bound from the
+    /// invite (`workspace_project_join.py:60`), which is `NOT NULL`
+    /// (`ProjectBaseModel.project`, `project.py:231`). `bulk_create` bypasses
+    /// `ProjectBaseModel.save`'s `self.workspace = self.project.workspace`, so
+    /// the invite's `workspace_id` is written as-is.
     INSERT_PROJECT_MEMBER = "auth_insert_project_member",
     "INSERT INTO project_members (\
      id, created_at, updated_at, created_by_id, updated_by_id, deleted_at, project_id, \
      workspace_id, member_id, comment, role, view_props, default_props, preferences, \
      sort_order, is_active) \
-     VALUES ($1, $2, $3, $4, NULL, NULL, NULL, $5, $6, NULL, $7, $8, $9, $10, 65535, TRUE) \
+     VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6, $7, NULL, $8, $9, $10, $11, 65535, TRUE) \
      ON CONFLICT DO NOTHING",
     []
 }
@@ -666,9 +708,13 @@ pub static ALL_QUERIES: &[&Query] = &[
     &LOAD_USER_FULL_BY_EMAIL,
     &INSERT_USER,
     &UPDATE_USER_LOGIN,
+    &UPDATE_USER_EMAIL_VERIFIED,
     &UPDATE_USER_LAST_LOGIN,
     &UPDATE_USER_SYNC,
     &INVITE_EXISTS_FOR_EMAIL,
+    &INVITE_EXISTS_FOR_EMAIL_TOKEN,
+    &DEACTIVATE_API_TOKENS_FOR_USER,
+    &INSTANCE_ADMIN_EXISTS_FOR_USER_ID,
     &USER_EXISTS_BY_EMAIL,
     &INSERT_PROFILE,
     &LOAD_PROFILE_FOR_USER,

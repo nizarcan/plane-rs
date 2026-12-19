@@ -129,7 +129,9 @@ impl DrfWriter {
         value: &T,
         ctx: &RenderCtx<'_>,
     ) -> Result<(), DrfError> {
-        value.drf_write(self, &RenderCtx::full(ctx.tz()))
+        // DRF nested serializers are constructed with `context=self.context`
+        // (the parent's request context), so keep the v1 request context.
+        value.drf_write(self, &ctx.nested())
     }
 }
 

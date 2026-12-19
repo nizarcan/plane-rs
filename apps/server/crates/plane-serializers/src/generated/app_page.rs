@@ -67,8 +67,6 @@ pub struct PageDetailSerializer<'a> {
     pub access: i64,
     /// `color`: CharField (source `color`).
     pub color: &'a str,
-    /// `parent`: PrimaryKeyRelatedField (source `parent`).
-    pub parent: Option<uuid::Uuid>,
     /// `is_favorite`: BooleanField (source `is_favorite`).
     pub is_favorite: crate::fields::FieldValue<bool>,
     /// `is_locked`: BooleanField (source `is_locked`).
@@ -105,7 +103,6 @@ impl<'a> PageDetailSerializer<'a> {
         "owned_by",
         "access",
         "color",
-        "parent",
         "is_favorite",
         "is_locked",
         "archived_at",
@@ -145,9 +142,6 @@ impl<'a> crate::ser::DrfSerialize for PageDetailSerializer<'a> {
         }
         if ctx.emits("color", Self::MODE) {
             obj.field_dyn("color", ctx, &self.color)?;
-        }
-        if ctx.emits("parent", Self::MODE) {
-            obj.field_dyn("parent", ctx, &self.parent.map(crate::fields::DrfUuid))?;
         }
         if ctx.emits("is_favorite", Self::MODE) {
             obj.field_optional_dyn("is_favorite", ctx, &self.is_favorite)?;
@@ -231,8 +225,6 @@ pub struct PageSerializer<'a> {
     pub access: i64,
     /// `color`: CharField (source `color`).
     pub color: &'a str,
-    /// `parent`: PrimaryKeyRelatedField (source `parent`).
-    pub parent: Option<uuid::Uuid>,
     /// `is_favorite`: BooleanField (source `is_favorite`).
     pub is_favorite: crate::fields::FieldValue<bool>,
     /// `is_locked`: BooleanField (source `is_locked`).
@@ -267,7 +259,6 @@ impl<'a> PageSerializer<'a> {
         "owned_by",
         "access",
         "color",
-        "parent",
         "is_favorite",
         "is_locked",
         "archived_at",
@@ -306,9 +297,6 @@ impl<'a> crate::ser::DrfSerialize for PageSerializer<'a> {
         }
         if ctx.emits("color", Self::MODE) {
             obj.field_dyn("color", ctx, &self.color)?;
-        }
-        if ctx.emits("parent", Self::MODE) {
-            obj.field_dyn("parent", ctx, &self.parent.map(crate::fields::DrfUuid))?;
         }
         if ctx.emits("is_favorite", Self::MODE) {
             obj.field_optional_dyn("is_favorite", ctx, &self.is_favorite)?;

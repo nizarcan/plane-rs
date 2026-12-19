@@ -767,6 +767,37 @@ async fn read_body(
         queries::RELATED_FILE_ASSET_EXISTS.sql,
     )
     .await?;
+    if let Some(asset_id) = body.cover_image_asset {
+        // `validate_cover_image_asset` (`serializers/project.py:66-75`): only
+        // this project's own PROJECT_COVER asset (or null) can be linked.
+        let valid = match instance {
+            None => false,
+            Some(project) => {
+                let statement = client
+                    .prepare_cached(queries::RELATED_FILE_ASSET_OWNER.sql)
+                    .await
+                    .map_err(ViewError::from)?;
+                match client
+                    .query_opt(&statement, &[&asset_id])
+                    .await
+                    .map_err(ViewError::from)?
+                {
+                    Some(row) => {
+                        let owner: Option<Uuid> = row.try_get(0).map_err(ViewError::from)?;
+                        let kind: Option<String> = row.try_get(1).map_err(ViewError::from)?;
+                        owner == Some(project.id) && kind.as_deref() == Some("PROJECT_COVER")
+                    }
+                    None => false,
+                }
+            }
+        };
+        if !valid {
+            serializer.push_error(
+                "cover_image_asset",
+                Detail::new("Invalid asset.", "invalid"),
+            );
+        }
+    }
     body.estimate = related_field(
         serializer,
         client,
@@ -774,6 +805,33 @@ async fn read_body(
         queries::RELATED_ESTIMATE_EXISTS.sql,
     )
     .await?;
+    if let Some(estimate_id) = body.estimate {
+        // `validate_estimate` (`serializers/project.py:44-48`): only this
+        // project's own estimate (or null) can be linked.
+        let valid = match instance {
+            None => false,
+            Some(project) => {
+                let statement = client
+                    .prepare_cached(queries::RELATED_ESTIMATE_PROJECT.sql)
+                    .await
+                    .map_err(ViewError::from)?;
+                match client
+                    .query_opt(&statement, &[&estimate_id])
+                    .await
+                    .map_err(ViewError::from)?
+                {
+                    Some(row) => {
+                        let owner: Option<Uuid> = row.try_get(0).map_err(ViewError::from)?;
+                        owner == Some(project.id)
+                    }
+                    None => false,
+                }
+            }
+        };
+        if !valid {
+            serializer.push_error("estimate", Detail::new("Invalid estimate.", "invalid"));
+        }
+    }
     body.default_state = related_field(
         serializer,
         client,
@@ -1066,12 +1124,21 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         insert_identifier(client, &project, now).await?;
 
         // `ProjectMember.objects.create(...)` for the caller (`:267-271`), then
-        // the same pair for a different `project_lead` (`:276-280`).
+        // the same pair for a different `project_lead` (`:276-288`): a
+        // workspace guest can only be a project guest.
         insert_member(client, &workspace, &project, user, 20, user, now).await?;
         if let Some(lead) = project.project_lead_id
             && lead != user
         {
-            insert_member(client, &workspace, &project, lead, 20, user, now).await?;
+            let lead_is_guest = client
+                .query_opt(
+                    queries::WORKSPACE_MEMBER_HAS_ROLE.sql,
+                    &[&lead, &5i16, &slug],
+                )
+                .await?
+                .is_some();
+            let role = if lead_is_guest { 5 } else { 20 };
+            insert_member(client, &workspace, &project, lead, role, user, now).await?;
         }
 
         // `State.objects.bulk_create(DEFAULT_STATES)` (`:282-296`).

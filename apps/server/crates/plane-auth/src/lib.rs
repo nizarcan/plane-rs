@@ -25,6 +25,7 @@
 //! checked against a Django-migrated schema by `tests/schema_check.rs`
 //! (`plane_db::schema_check::verify`).
 
+pub mod account_claim;
 pub mod api_key;
 /// The `/auth/` flows' shared pieces (plan `AUTH_FLOWS.md` §2a-§2d, §2f, §2g).
 pub mod auth_flow;
@@ -53,7 +54,7 @@ pub use api_key::{ApiKeyError, ApiToken, INVALID_API_TOKEN};
 pub use csrf::{CsrfSlot, CsrfState};
 pub use error::AuthError;
 pub use json::Json;
-pub use login::{LoginFlags, base_host, login, logout, user_login};
+pub use login::{ADMIN_SESSION_KEY, LoginFlags, base_host, login, logout, user_login};
 pub use origin::{ORIGIN_NOT_ALLOWED, enforce_csrf, is_allowed_origin};
 pub use password::{
     PBKDF2_ITERATIONS, PasswordCheck, check_password, check_password_async, is_password_usable,

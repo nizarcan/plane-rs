@@ -31,14 +31,11 @@
 //!   `uuid.UUID`) to `issue_activity`, which forwards it here. The typed
 //!   argument loses to the string, so automation produces no per-subscriber
 //!   activity notifications (`:323`).
-//! * **The new-mention e-mail goes to the wrong user.** `receiver_id=subscriber`
-//!   inside the `new_mentions` loop (`:576`, `:625`) is the loop variable of
-//!   the *subscriber* loop above — the last existing subscriber — or the
-//!   function's `subscriber` parameter (a bool) when that loop ran zero times.
-//!   A bool becomes `uuid(int=0|1)` through `UUIDField.to_python`
-//!   (`django/db/models/fields/__init__.py:2760-2770`) and then fails the
-//!   `users` foreign key, aborting the task before any notification row is
-//!   written. The port keeps both behaviours.
+//! * **Guest scope.** A project guest on a project whose
+//!   `guest_view_all_features` is off receives no notification, e-mail log or
+//!   mention subscription for work items they did not create
+//!   (`issue_hidden_from_guest_user`, `notification_task.py:102,311-315,472,
+//!   529`). The description `IssueMention` rows are still recorded.
 //! * **`old_identifier`/`new_identifier` of a last-description notification**
 //!   come from the *last iterated activity*, not from `last_activity`
 //!   (`:559-567`): the variable leaks out of the activity loops. When
@@ -74,6 +71,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use deadpool_postgres::Client;
 use plane_jobs::worker::{HandlerError, JobContext, TaskRegistry};
+use plane_permissions::issue_hidden_from_guest_user;
 use plane_serde::pyjson::{self, PyDict, PyStr, Value as PyValue};
 use tokio_postgres::types::{IsNull, ToSql, Type};
 use uuid::Uuid;
@@ -452,7 +450,7 @@ async fn run(client: &Client, call: &Call) -> R<()> {
 
     // `issue_subscribers` (`:280-288`).
     let excluded = build_excluded_ids(&new_mentions, &comment_mentions, &call.actor_id)?;
-    let mut issue_subscribers = load_issue_subscribers(
+    let issue_subscribers = load_issue_subscribers(
         client,
         &call.project_id,
         &call.issue_id,
@@ -475,9 +473,22 @@ async fn run(client: &Client, call: &Call) -> R<()> {
     let issue_assignees =
         load_issue_assignees(client, &call.project_id, &call.issue_id, &member_ids).await?;
 
-    // `set(issue_subscribers) - {uuid.UUID(actor_id)}` (`:309`).
+    // `set(issue_subscribers) - {uuid.UUID(actor_id)}` plus the guest filter
+    // (`notification_task.py:308-315`).
     let actor_uuid = call.actor_id.positional_uuid()?;
-    issue_subscribers.retain(|subscriber| *subscriber != actor_uuid);
+    let project_uuid = Some(project.id);
+    let issue_uuid = call.issue_id.field_uuid()?;
+    let mut visible_subscribers: Vec<Uuid> = Vec::new();
+    for subscriber in issue_subscribers {
+        if subscriber == actor_uuid || visible_subscribers.contains(&subscriber) {
+            continue;
+        }
+        if hidden_from_guest(client, subscriber, project_uuid, issue_uuid).await? {
+            continue;
+        }
+        visible_subscribers.push(subscriber);
+    }
+    let issue_subscribers = visible_subscribers;
 
     // The `issue` model object is only dereferenced when a row is built; a
     // missing/soft-deleted issue with nothing to do must not fail the task.
@@ -500,14 +511,9 @@ async fn run(client: &Client, call: &Call) -> R<()> {
 
     let mut notifications: Vec<NotificationRow> = Vec::new();
     let mut emails: Vec<EmailRow> = Vec::new();
-    // Python's `subscriber` starts as the parameter and is rebound by the
-    // loop below (`:311`); the new-mention e-mail reads whichever value is
-    // there (`:576`, `:625`).
-    let mut subscriber_var = call.subscriber.clone();
 
     // Existing subscribers (`:311-450`).
     for subscriber in &issue_subscribers {
-        subscriber_var = PyValue::Str(PyStr::new(&subscriber.to_string()));
         let sender = issue_sender(issue.as_ref(), &issue_assignees, *subscriber)?;
         let preference =
             load_preference(client, &PyValue::Str(PyStr::new(&subscriber.to_string()))).await?;
@@ -581,25 +587,22 @@ async fn run(client: &Client, call: &Call) -> R<()> {
     let last_activity = load_last_activity(client, &call.issue_id).await?;
     let actor = load_actor(client, &call.actor_id).await?;
 
-    let mention_details_needed = comment_mentions
-        .iter()
-        .any(|mention| !call.actor_id.equals_str(mention))
-        || new_mentions
-            .iter()
-            .any(|mention| !call.actor_id.equals_str(mention));
-    if issue_details.is_none() && mention_details_needed {
-        issue_details = Some(IssueDetails::load(client, issue.as_ref()).await?);
-    }
-
     // Comment mentions (`:465-520`).
     for mention_id in &comment_mentions {
         if call.actor_id.equals_str(mention_id) {
             continue;
         }
+        let mention_uuid = parse_mention_uuid(mention_id)?;
+        if hidden_from_guest(client, mention_uuid, project_uuid, issue_uuid).await? {
+            continue;
+        }
+        let preference = load_preference(client, &PyValue::Str(PyStr::new(mention_id))).await?;
+        if issue_details.is_none() {
+            issue_details = Some(IssueDetails::load(client, issue.as_ref()).await?);
+        }
         let details = issue_details
             .as_ref()
             .expect("comment mentions need the issue");
-        let preference = load_preference(client, &PyValue::Str(PyStr::new(mention_id))).await?;
         for activity in list {
             let dict = as_dict(Some(activity), "issue_activity")?;
             notifications.push(mention_notification(
@@ -629,18 +632,26 @@ async fn run(client: &Client, call: &Call) -> R<()> {
         }
     }
 
-    // New description mentions (`:522-659`).
+    // New description mentions (`:522-659`). `new_mentions` itself stays
+    // unfiltered: `update_mentions_for_issue` still records every mention.
     for mention_id in &new_mentions {
         if call.actor_id.equals_str(mention_id) {
             continue;
         }
-        let details = issue_details.as_ref().expect("new mentions need the issue");
+        let mention_uuid = parse_mention_uuid(mention_id)?;
+        if hidden_from_guest(client, mention_uuid, project_uuid, issue_uuid).await? {
+            continue;
+        }
         let preference = load_preference(client, &PyValue::Str(PyStr::new(mention_id))).await?;
         let last_is_description = last_activity.as_ref().is_some_and(|activity| {
             activity.field.as_deref() == Some("description")
                 && call.actor_id.equals_str(&activity.actor_id.to_string())
         });
         if last_is_description {
+            if issue_details.is_none() {
+                issue_details = Some(IssueDetails::load(client, issue.as_ref()).await?);
+            }
+            let details = issue_details.as_ref().expect("new mentions need the issue");
             let last = last_activity.as_ref().expect("checked");
             let stale = last_seen_activity.ok_or_else(|| {
                 Failure::Python(
@@ -666,7 +677,8 @@ async fn run(client: &Client, call: &Call) -> R<()> {
             });
             if preference.mention {
                 emails.push(EmailRow {
-                    receiver: subscriber_var.clone(),
+                    // `receiver_id=mention_id` (`notification_task.py:583`).
+                    receiver: PyValue::Str(PyStr::new(mention_id)),
                     triggered_by_id: actor_uuid,
                     entity_identifier: call.issue_id.field_uuid()?,
                     data: json_text(&last_description_email_data(details, last, stale))?,
@@ -675,6 +687,10 @@ async fn run(client: &Client, call: &Call) -> R<()> {
         } else {
             for activity in list {
                 let dict = as_dict(Some(activity), "issue_activity")?;
+                if issue_details.is_none() {
+                    issue_details = Some(IssueDetails::load(client, issue.as_ref()).await?);
+                }
+                let details = issue_details.as_ref().expect("new mentions need the issue");
                 notifications.push(mention_notification(
                     &project,
                     mention_id,
@@ -685,7 +701,8 @@ async fn run(client: &Client, call: &Call) -> R<()> {
                 )?);
                 if preference.mention {
                     emails.push(EmailRow {
-                        receiver: subscriber_var.clone(),
+                        // `receiver_id=mention_id` (`notification_task.py:632`).
+                        receiver: PyValue::Str(PyStr::new(mention_id)),
                         triggered_by_id: actor_uuid,
                         entity_identifier: call.issue_id.field_uuid()?,
                         data: json_text(&mention_email_data(
@@ -814,8 +831,27 @@ async fn load_project_members(client: &Client, project_id: &UuidArg) -> R<Vec<Op
         .collect())
 }
 
+/// `issue_hidden_from_guest_user` (`plane/app/permissions/base.py:126-150`)
+/// for a background task. A missing project id matches no `ProjectMember` row
+/// and returns false, as Django's filter does.
+async fn hidden_from_guest(
+    client: &Client,
+    user: Uuid,
+    project_id: Option<Uuid>,
+    issue_id: Option<Uuid>,
+) -> R<bool> {
+    let Some(project_id) = project_id else {
+        return Ok(false);
+    };
+    let issue_id = issue_id.unwrap_or_else(Uuid::nil);
+    issue_hidden_from_guest_user(client, user, project_id, issue_id, None)
+        .await
+        .map_err(|error| Failure::Python(error.to_string()))
+}
+
 /// `extract_mentions_as_subscribers` (`:84-111`): the four existence checks,
-/// then `Project.objects.get` per qualifying mention.
+/// the guest visibility check, then `Project.objects.get` per qualifying
+/// mention.
 async fn mention_subscribers(
     client: &Client,
     project_id: &UuidArg,
@@ -878,6 +914,11 @@ async fn mention_subscribers(
             None => false,
         };
         if !active_member {
+            continue;
+        }
+        // `and not issue_hidden_from_guest_user(mention_id, project_id, issue_id)`
+        // (`:102`).
+        if hidden_from_guest(client, mention_uuid, project, issue).await? {
             continue;
         }
         // `project = Project.objects.get(pk=project_id)` (`:101`), repeated per

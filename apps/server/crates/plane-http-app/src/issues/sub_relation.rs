@@ -250,7 +250,7 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         } else {
             let ids: Vec<Uuid> = ids.into_iter().collect();
             let statement = queries::RELATED_ISSUES.prepare(client).await?;
-            let rows = client.query(&statement, &[&slug, &ids]).await?;
+            let rows = client.query(&statement, &[&slug, &ids, &user_id]).await?;
             rows.iter()
                 .map(IssueRow::decode)
                 .collect::<Result<_, _>>()?

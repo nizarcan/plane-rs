@@ -78,6 +78,18 @@ plane_query! {
 }
 
 plane_query! {
+    /// `self.instance.estimate.type` in
+    /// `EstimatePointSerializer.validate` (`plane/app/serializers/estimate.py:24-27`):
+    /// the forward FK uses the base manager, so a soft-deleted estimate still
+    /// resolves.
+    ///
+    /// Bind: `$1` estimate id.
+    ESTIMATE_POINT_ESTIMATE_TYPE = "estimates_write_point_estimate_type",
+    "SELECT e.type FROM estimates e WHERE e.id = $1 LIMIT 1",
+    [("type", Varchar)]
+}
+
+plane_query! {
     /// 49 DELETE's `issues.update(estimate_point_id=new_estimate_id)`
     /// (`plane/app/views/estimate/base.py:221`), run once per issue exactly as
     /// the Python loop does.
@@ -105,5 +117,6 @@ pub static ALL_QUERIES: &[&Query] = &[
     &ESTIMATE_WRITE_POINT_INSERT,
     &ESTIMATE_WRITE_POINT_UPDATE,
     &ESTIMATE_WRITE_POINT_KEY_UPDATE,
+    &ESTIMATE_POINT_ESTIMATE_TYPE,
     &ESTIMATE_WRITE_ISSUE_POINT_UPDATE,
 ];

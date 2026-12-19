@@ -104,9 +104,20 @@ pub fn v1_post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
             .await?
             .ok_or(ViewError::ObjectDoesNotExist)?;
 
-        let Some(_file) = multipart_file(ctx, "asset") else {
+        let Some(file) = multipart_file(ctx, "asset") else {
             return Ok(write::field_string_error("asset", "No file was submitted."));
         };
+        // `IssueAttachmentSerializer.validate_asset` → `validate_uploaded_file`
+        // (`plane/app/serializers/issue.py:648-650`, `asset.py:12-22`): reject
+        // a disallowed content type or oversized upload before any row/storage
+        // write.
+        if let Err(message) = support::validate_uploaded_file(
+            file.content_type.as_deref(),
+            file.bytes.len() as i64,
+            ctx.settings.limits.file_size_limit,
+        ) {
+            return Ok(write::field_string_error("asset", message));
+        }
         // Upstream bug, environment-independent with `django-storages` 1.14.6:
         // Plane's `S3Storage.__init__` never calls `S3Storage.__init__`, so
         // `FileField.pre_save` → `get_available_name` raises
@@ -615,6 +626,7 @@ async fn load_asset(
 #[allow(dead_code)]
 struct MultipartFile {
     filename: String,
+    content_type: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -646,6 +658,12 @@ fn multipart_file(ctx: &ViewCtx<'_>, field: &str) -> Option<MultipartFile> {
             .and_then(|value| value.split('"').next())
             .unwrap_or(field)
             .to_owned();
+        let content_type = headers.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| value.trim().to_owned())
+        });
         let content = content
             .strip_suffix("\r\n")
             .unwrap_or(content)
@@ -653,6 +671,7 @@ fn multipart_file(ctx: &ViewCtx<'_>, field: &str) -> Option<MultipartFile> {
             .unwrap_or(content);
         return Some(MultipartFile {
             filename,
+            content_type,
             bytes: content.as_bytes().to_vec(),
         });
     }

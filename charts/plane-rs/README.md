@@ -108,7 +108,7 @@ form; an Ingress does not, and the frontends serve both forms themselves.
 
 ```bash
 helm upgrade plane-rs charts/plane-rs -n plane --reuse-values \
-  --set api.image.tag=v1.5.0-rc2 ...
+  --set api.image.tag=v1.5.2 ...
 ```
 
 Every workload carries a `checksum/config` (and, for chart-created Secrets, a

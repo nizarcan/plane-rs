@@ -436,10 +436,17 @@ pub fn destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
             .map_err(|_| ViewError::Validation)?;
         let client = client(ctx)?;
         let workspace = lookup::workspace_by_slug(client, slug).await?;
-        let row = client
-            .query_opt(queries::DRAFT_BY_ID, &[&pk, &workspace.id])
+        // Drafts are private to their creator, as in retrieve/partial_update
+        // (`plane/app/views/workspace/draft.py:235-243`).
+        let Some(row) = client
+            .query_opt(queries::DRAFT_BY_ID_FOR_USER, &[&pk, &workspace.id, &user])
             .await?
-            .ok_or(ViewError::ObjectDoesNotExist)?;
+        else {
+            return Ok(write::error_body(
+                404,
+                "The required object does not exist.",
+            ));
+        };
         let mut draft = DraftIssue::from_row(&row, 0)?;
         let now = write::now();
         // `SoftDeleteModel.delete` calls the model's full `save()`, so

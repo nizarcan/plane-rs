@@ -42,9 +42,10 @@
 //! `APIToken.token` defaults to `"plane_api_" + uuid4().hex`, `unique`, and is
 //! never hashed (`plane/db/models/api.py:19,31`); `APIKeyAuthentication`
 //! matches it verbatim (`plane/auth`'s `api_key.rs:20-35`). 128 random bits make
-//! the `unique` collision a 500 rather than a retry. Only this create response
-//! ever reveals the value (`APITokenReadSerializer` excludes it,
-//! `plane/app/serializers/api.py:28-38`).
+//! the `unique` collision a 500 rather than a retry. Only the create response
+//! ever reveals the value: both reads — including `PATCH`'s
+//! `APITokenReadSerializer(api_token).data` (`api.py:60`) — exclude `token`
+//! (`plane/app/serializers/api.py:28-40`).
 //!
 //! ## Order, no transactions
 //!
@@ -61,7 +62,8 @@ use plane_db::models::api::APIToken;
 use plane_drf::error::ViewError;
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_serde::pyjson::Value as Json;
-use plane_serializers::generated::app_api::APITokenSerializer;
+use plane_serializers::generated::app_api::APITokenReadSerializer;
+use plane_serializers::value::DrfValue;
 use uuid::Uuid;
 
 use super::write_queries;
@@ -227,11 +229,11 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         token.updated_by_id = Audit::on_update(Some(user_id));
         save(client, &token).await?;
 
-        // `Response(serializer.data)`: the same 15-key serializer as the
-        // create, so `token` is visible again. Every value here comes from the
-        // row `API_TOKEN_BY_PK` loaded — including `expired_at`, which is a
-        // `datetime` and renders normally.
-        render_token(ctx, &token)
+        // `Response(APITokenReadSerializer(api_token).data)`: the read
+        // serializer excludes `token` and computes `is_active` from the stored
+        // flag and `expired_at` (`plane/app/views/api.py:56-62`,
+        // `plane/app/serializers/api.py:28-40`).
+        render_read_token(ctx, &token)
     })
 }
 
@@ -337,18 +339,30 @@ async fn save(client: &deadpool_postgres::Client, token: &APIToken) -> Result<()
         .map_err(crate::views::write_support::integrity)
 }
 
-/// `APITokenSerializer(instance).data`, 15 keys **with** `token`, 200.
-fn render_token(ctx: &ViewCtx<'_>, token: &APIToken) -> Result<ViewResponse, ViewError> {
-    let serializer = APITokenSerializer {
+/// `APITokenReadSerializer.get_is_active` (`plane/app/serializers/api.py:35-40`):
+/// an inactive token is inactive regardless of `expired_at`; otherwise an
+/// absent expiry means active and a present one is compared to `timezone.now()`.
+fn read_is_active(is_active: bool, expired_at: Option<DateTime<Utc>>) -> bool {
+    if !is_active {
+        return false;
+    }
+    match expired_at {
+        None => true,
+        Some(expired_at) => plane_core::clock::now() < expired_at,
+    }
+}
+
+/// `APITokenReadSerializer(instance).data`, 14 keys **without** `token`, 200.
+fn render_read_token(ctx: &ViewCtx<'_>, token: &APIToken) -> Result<ViewResponse, ViewError> {
+    let serializer = APITokenReadSerializer {
         id: token.id,
+        is_active: DrfValue::Bool(read_is_active(token.is_active, token.expired_at)),
         created_at: token.created_at,
         updated_at: token.updated_at,
         deleted_at: token.deleted_at,
         label: &token.label,
         description: &token.description,
-        is_active: token.is_active,
         last_used: token.last_used,
-        token: &token.token,
         user_type: i64::from(token.user_type),
         expired_at: token.expired_at,
         created_by: token.created_by_id,
@@ -516,4 +530,22 @@ fn django_datetime(value: Body<'_>) -> Result<Option<DateTime<Utc>>, ViewError> 
         return Ok(Some(midnight.and_utc()));
     }
     Err(ViewError::Validation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_is_active_honors_stored_flag_and_expiry() {
+        let now = plane_core::clock::now();
+        let past = now - chrono::TimeDelta::seconds(60);
+        let future = now + chrono::TimeDelta::seconds(60);
+        assert!(read_is_active(true, None));
+        assert!(read_is_active(true, Some(future)));
+        assert!(!read_is_active(true, Some(past)));
+        // `if not obj.is_active: return False` runs before the expiry check.
+        assert!(!read_is_active(false, None));
+        assert!(!read_is_active(false, Some(future)));
+    }
 }

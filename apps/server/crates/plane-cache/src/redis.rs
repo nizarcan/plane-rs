@@ -399,18 +399,39 @@ impl Redis {
 
     /// `KEYS <pattern>`, the command `DefaultClient.keys` issues.
     ///
-    /// `KEYS` walks the whole keyspace and blocks the server for the duration,
-    /// which is why `delete_pattern`/`iter_keys` exist. `plane/utils/cache.py`
-    /// calls `cache.keys(f"*{key}*")` anyway, so the port issues the same
-    /// command instead of silently switching to `SCAN`: the server-side cost,
-    /// the latency spike and the blocking behaviour are part of the behaviour
-    /// being reproduced (`django_redis/client/default.py:851-874`).
+    /// `plane/utils/cache.py` now uses `cache.delete_pattern` (SCAN), so this
+    /// remains only for callers and diagnostics that explicitly ask for KEYS.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, Error> {
         let mut connection = self.connection().await?;
         let keys: Vec<String> = redis::cmd("KEYS")
             .arg(pattern)
             .query_async(&mut connection)
             .await?;
+        Ok(keys)
+    }
+
+    /// `redis.scan_iter(match=pattern, count=itersize)` used by django-redis's
+    /// `delete_pattern`: repeated `SCAN cursor MATCH pattern COUNT count` until
+    /// the cursor returns to 0. Results are not deduplicated (like redis-py).
+    pub async fn scan_keys(&self, pattern: &str, count: usize) -> Result<Vec<String>, Error> {
+        let mut connection = self.connection().await?;
+        let mut cursor: u64 = 0;
+        let mut keys = Vec::new();
+        loop {
+            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(pattern)
+                .arg("COUNT")
+                .arg(count)
+                .query_async(&mut connection)
+                .await?;
+            keys.extend(batch);
+            if next == 0 {
+                break;
+            }
+            cursor = next;
+        }
         Ok(keys)
     }
 

@@ -74,6 +74,7 @@ use plane_http_app::assets::workspace_write::{
 };
 use plane_http_app::assets::{write_a_queries, write_c_queries};
 use plane_http_app::common::{client, lookup};
+use plane_http_app::generated::attachment_mime_types::ATTACHMENT_MIME_TYPES;
 
 use crate::assets_queries as queries;
 use crate::pyvalue::python_str;
@@ -104,96 +105,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 /// `FileAsset.EntityTypeContext` values the user-asset upload accepts
 /// (`asset.py:128`, `:301`).
 const USER_ENTITY_TYPES: [&str; 2] = ["USER_AVATAR", "USER_COVER"];
-
-/// `settings.ATTACHMENT_MIME_TYPES` (`plane/settings/common.py:505-593`).
-const ATTACHMENT_MIME_TYPES: &[&str] = &[
-    "application/pdf",
-    "application/zip",
-    "application/x-zip-compressed",
-    "application/x-rar-compressed",
-    "application/x-tar",
-    "application/gzip",
-    "application/x-7z-compressed",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/json",
-    "application/xml",
-    "application/octet-stream",
-    "application/rtf",
-    "application/x-httpd-php",
-    "application/x-sh",
-    "application/xhtml+xml",
-    "application/x-msdownload",
-    "application/x-msi",
-    "application/vnd.ms-outlook",
-    "application/vnd.apple.keynote",
-    "application/vnd.apple.numbers",
-    "application/vnd.apple.pages",
-    "application/epub+zip",
-    "application/vnd.google-apps.document",
-    "application/vnd.google-apps.spreadsheet",
-    "application/vnd.google-apps.presentation",
-    "application/x-ndjson",
-    "audio/mpeg",
-    "audio/ogg",
-    "audio/wav",
-    "audio/webm",
-    "audio/aac",
-    "audio/flac",
-    "audio/mp4",
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/svg+xml",
-    "image/bmp",
-    "image/tiff",
-    "image/x-icon",
-    "image/avif",
-    "image/heic",
-    "text/plain",
-    "text/csv",
-    "text/html",
-    "text/css",
-    "text/javascript",
-    "text/markdown",
-    "text/xml",
-    "text/rtf",
-    "text/x-python",
-    "text/x-java-source",
-    "text/x-c",
-    "text/x-cpp",
-    "text/x-csharp",
-    "text/x-ruby",
-    "text/x-go",
-    "text/x-rust",
-    "text/x-swift",
-    "text/x-kotlin",
-    "text/x-typescript",
-    "text/x-scss",
-    "text/x-sass",
-    "text/x-less",
-    "text/x-sql",
-    "text/x-yaml",
-    "text/x-toml",
-    "text/x-ini",
-    "video/mp4",
-    "video/mpeg",
-    "video/quicktime",
-    "video/webm",
-    "video/x-msvideo",
-    "video/x-matroska",
-    "video/ogg",
-    "video/3gpp",
-    "video/x-flv",
-];
 
 // ---------------------------------------------------------------------------
 // 273/275 — the user-asset upload
@@ -670,43 +581,30 @@ pub fn generic_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
         let Some(row) = client.query_opt(&statement, &[&asset_id, &slug]).await? else {
             return support::json_object(404, &Object::new().field("error", "Asset not found"));
         };
-        let mut asset = FileAsset::from_row(&row, 0)?;
+        let asset = FileAsset::from_row(&row, 0)?;
 
         // `if not asset.is_project_accessible_to(request.user)` (`:651-655`).
         if !accessible(ctx, client, user, &asset).await? {
             return entities::no_access();
         }
+        // `if not can_modify_asset(request.user, asset)` (`:657-661`).
+        if !support::can_modify_asset(client, user, &asset).await? {
+            return entities::no_permission();
+        }
 
-        // `asset.is_uploaded = request.data.get("is_uploaded", asset.is_uploaded)`
-        // (`:658`): the body is read here, so a non-mapping body is the
-        // family 500 before the `save()`.
-        let data = ctx.data()?;
-        ensure_mapping(data)?;
-        let requested = body_get(data, "is_uploaded");
-        // `asset.is_uploaded = request.data.get("is_uploaded", asset.is_uploaded)`
-        // assigns without validation; the `BooleanField.to_python` conversion
-        // is `save()`'s, i.e. after the metadata publish below.
-        asset.is_uploaded = match &requested {
-            None => asset.is_uploaded,
-            Some(value) => bool_prep_or_default(value),
-        };
-
-        // `if not asset.storage_metadata: get_asset_object_metadata.delay(...)`
-        // (`:661-662`).
+        // Confirming an upload only ever marks the asset as uploaded; the body
+        // is no longer read (`:663-664`).
         if !storage_metadata_truthy(&asset) {
             publish_metadata_task(ctx, asset_id).await?;
         }
-        let is_uploaded = match &requested {
-            None => asset.is_uploaded,
-            Some(value) => bool_prep(value)?,
-        };
 
-        // `asset.save(update_fields=["is_uploaded"])` (`:664`).
+        // `asset.is_uploaded = True; asset.save(update_fields=["is_uploaded"])`
+        // (`:664-670`).
         let update = client
             .prepare_cached(queries::FILE_ASSET_SET_IS_UPLOADED.sql)
             .await?;
         client
-            .execute(&update, &[&asset_id, &is_uploaded])
+            .execute(&update, &[&asset_id])
             .await
             .map_err(plane_http_app::assets::workspace_write::integrity)?;
         Ok(ViewResponse::empty(204))
@@ -841,40 +739,6 @@ fn attributes_get(attributes: &Json, key: &str) -> Json {
         .unwrap_or_else(|| Json::Str(PyStr::new("")))
 }
 
-/// The in-memory assignment's value: Python stores whatever the body carried
-/// and only `save()` converts it.
-fn bool_prep_or_default(value: &Json) -> bool {
-    match value {
-        Json::Bool(value) => *value,
-        _ => false,
-    }
-}
-
-/// `BooleanField.get_prep_value` (`django/db/models/fields/__init__.py`,
-/// `BooleanField.to_python`): `True`/`False` compare equal to `1`/`0`, the
-/// six strings are the documented ones, `None` reaches the column as NULL
-/// (a NOT NULL violation, the family's 400) and everything else is Django's
-/// `ValidationError` → the family's 400 `Please provide valid detail`.
-fn bool_prep(value: &Json) -> Result<bool, ViewError> {
-    match value {
-        Json::Null => Err(ViewError::Integrity),
-        Json::Bool(value) => Ok(*value),
-        Json::Int(value) => match value.to_decimal_string().as_str() {
-            "0" => Ok(false),
-            "1" => Ok(true),
-            _ => Err(ViewError::Validation),
-        },
-        Json::Float(value) if *value == 0.0 => Ok(false),
-        Json::Float(value) if *value == 1.0 => Ok(true),
-        Json::Str(value) => match value.as_str() {
-            Some("t" | "True" | "1") => Ok(true),
-            Some("f" | "False" | "0") => Ok(false),
-            _ => Err(ViewError::Validation),
-        },
-        _ => Err(ViewError::Validation),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,30 +746,13 @@ mod tests {
     #[test]
     fn the_attachment_mime_list_is_the_setting() {
         // Spot-check the boundaries of `settings.ATTACHMENT_MIME_TYPES`
-        // (`plane/settings/common.py:505-593`).
+        // (`plane/settings/common.py:505-593`, generated by
+        // `tools/inventory/attachment_mime_types.py`).
         assert!(ATTACHMENT_MIME_TYPES.contains(&"application/pdf"));
-        assert!(ATTACHMENT_MIME_TYPES.contains(&"image/svg+xml"));
+        assert!(!ATTACHMENT_MIME_TYPES.contains(&"image/svg+xml"));
         assert!(ATTACHMENT_MIME_TYPES.contains(&"video/mp4"));
-        assert!(ATTACHMENT_MIME_TYPES.contains(&"text/x-rust"));
+        assert!(!ATTACHMENT_MIME_TYPES.contains(&"text/x-rust"));
         assert!(!ATTACHMENT_MIME_TYPES.contains(&"image/jpg"));
         assert!(!ATTACHMENT_MIME_TYPES.contains(&"text/x-unknown"));
-        // 89 entries in the setting; a duplicate would still compare equal, so
-        // only the length and uniqueness matter.
-        let unique: std::collections::BTreeSet<&str> =
-            ATTACHMENT_MIME_TYPES.iter().copied().collect();
-        assert_eq!(unique.len(), ATTACHMENT_MIME_TYPES.len());
-    }
-
-    #[test]
-    fn bool_prep_follows_boolean_field_to_python() {
-        assert_eq!(bool_prep(&Json::Bool(true)).ok(), Some(true));
-        assert_eq!(bool_prep(&Json::Bool(false)).ok(), Some(false));
-        assert_eq!(bool_prep(&Json::Str(PyStr::new("1"))).ok(), Some(true));
-        assert_eq!(bool_prep(&Json::Str(PyStr::new("0"))).ok(), Some(false));
-        assert!(matches!(
-            bool_prep(&Json::Str(PyStr::new("yes"))),
-            Err(ViewError::Validation)
-        ));
-        assert!(matches!(bool_prep(&Json::Null), Err(ViewError::Integrity)));
     }
 }

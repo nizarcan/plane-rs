@@ -24,12 +24,12 @@ repository = "https://github.com/makeplane/plane.git"
 remote = "git@github.com:makeplane/plane.git"
 remote_name = "upstream"
 branch = "preview"
-commit = "290383d7f92fa8995ea2adbd12442220b3b9b525"
-describe = "v1.5.0-rc2-1-g290383d7f9"
-date = "2026-11-13"
+commit = "08190e956a89c7e1f664a9cd76f246a536837bb2"
+describe = "v1.5.2-106-g08190e956a"
+date = "2026-12-19"
 # Versions pinned by that commit, recorded so `oracle.sh --check` can prove the
 # cached virtualenv really is the pin's.
-django = "5.2.17"
+django = "5.2.20"
 python = "3.12"
 uv = "0.12.21"
 

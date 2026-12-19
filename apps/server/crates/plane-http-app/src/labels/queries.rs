@@ -15,8 +15,8 @@ use plane_db::plane_query;
 
 plane_query! {
     /// `LabelViewSet.get_queryset()` + `list`
-    /// (`plane/app/views/issue/label.py:24-36`): the labels of one project the
-    /// caller is a member of, `.distinct()`, ordered by `sort_order`.
+    /// (`plane/app/views/issue/label.py:24-38`): the labels of one project the
+    /// caller is an active member of, `.distinct()`, ordered by `sort_order`.
     ///
     /// `select_related("parent")` is dropped: the relation is 1:1 and the
     /// serializer emits `parent_id`, so the join cannot change the row set the
@@ -33,7 +33,7 @@ plane_query! {
      INNER JOIN projects p ON (l.project_id = p.id) \
      INNER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE l.deleted_at IS NULL AND w.slug = $1 AND l.project_id = $2 \
-       AND pm.member_id = $3 \
+       AND pm.member_id = $3 AND pm.is_active \
      ORDER BY l.\"sort_order\" ASC",
     [
         ("created_at", Timestamptz),
@@ -70,7 +70,7 @@ plane_query! {
      INNER JOIN projects p ON (l.project_id = p.id) \
      INNER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE l.deleted_at IS NULL AND w.slug = $1 AND l.project_id = $2 \
-       AND pm.member_id = $3 AND l.id = $4",
+       AND pm.member_id = $3 AND pm.is_active AND l.id = $4",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),

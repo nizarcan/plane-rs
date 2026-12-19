@@ -14,7 +14,8 @@
 //! | `AuthenticationThrottle` | `authentication` | `throttle_authentication_<ident>` | `/auth/` APIViews (`check`, `magic`, `password_management`, `common.py:49`), `UserEndpoint.update_email`, `UserEndpoint.generate_email_verification_code`, and the `@throttle_auth_redirect` decorator on the plain `View` flows |
 //! | `EmailVerificationThrottle` | `email_verification` | `throttle_email_verification_<pk or ident>` | `UserEndpoint.generate_email_verification_code` (`plane/app/views/user/base.py:72-80`) |
 //! | `ApiKeyRateThrottle` | `api_key` | `api_key:<X-Api-Key>` | `/api/v1/` via `BaseAPIView.get_throttles` (`plane/api/views/base.py:69-70`); `BaseViewSet` does **not** override it and runs `AnonRateThrottle` instead |
-//! | `AssetRateThrottle` | `asset_id` | `throttle_asset_<asset_id>` | `DuplicateAssetEndpoint` (`plane/app/views/asset/v2.py:841`) |
+//! | `AssetRateThrottle` | `asset_id` | `throttle_asset_<pk>_<asset_id>` (authenticated only) | `DuplicateAssetEndpoint` (`plane/app/views/asset/v2.py:982`) |
+//! | `AssetUserRateThrottle` | `asset_user` | `throttle_asset_user_<pk>` (authenticated POST only) | `WorkspaceFileAssetEndpoint`, `UserAssetsV2Endpoint`, `ProjectAssetEndpoint`, `DuplicateAssetEndpoint` (`plane/app/views/asset/v2.py:174,349,701,982`) |
 //!
 //! `ScopedRateThrottle` is deliberately absent: no Plane view sets
 //! `throttle_scope`, and `ScopedRateThrottle.allow_request` returns `True`
@@ -46,18 +47,21 @@ pub enum ThrottleClass {
     ApiKey,
     /// `plane.throttles.asset.AssetRateThrottle`.
     Asset,
+    /// `plane.throttles.asset.AssetUserRateThrottle`.
+    AssetUser,
 }
 
 impl ThrottleClass {
     /// Every class this crate implements, in `DEFAULT_THROTTLE_CLASSES` order
     /// followed by the Plane-specific ones.
-    pub const ALL: [ThrottleClass; 6] = [
+    pub const ALL: [ThrottleClass; 7] = [
         ThrottleClass::Anon,
         ThrottleClass::User,
         ThrottleClass::Authentication,
         ThrottleClass::EmailVerification,
         ThrottleClass::ApiKey,
         ThrottleClass::Asset,
+        ThrottleClass::AssetUser,
     ];
 
     /// Resolve the dotted paths Django's settings and views use.
@@ -75,6 +79,7 @@ impl ThrottleClass {
             "EmailVerificationThrottle" => Some(Self::EmailVerification),
             "ApiKeyRateThrottle" => Some(Self::ApiKey),
             "AssetRateThrottle" => Some(Self::Asset),
+            "AssetUserRateThrottle" => Some(Self::AssetUser),
             _ => None,
         }
     }
@@ -88,6 +93,7 @@ impl ThrottleClass {
             Self::EmailVerification => "plane.authentication.rate_limit.EmailVerificationThrottle",
             Self::ApiKey => "plane.api.rate_limit.ApiKeyRateThrottle",
             Self::Asset => "plane.throttles.asset.AssetRateThrottle",
+            Self::AssetUser => "plane.throttles.asset.AssetUserRateThrottle",
         }
     }
 
@@ -100,6 +106,7 @@ impl ThrottleClass {
             Self::EmailVerification => "email_verification",
             Self::ApiKey => "api_key",
             Self::Asset => "asset_id",
+            Self::AssetUser => "asset_user",
         }
     }
 
@@ -108,7 +115,7 @@ impl ThrottleClass {
     fn class_rate(self, settings: &ThrottlingSettings) -> Option<&str> {
         match self {
             // No class-level `rate`; `get_rate()` reads the settings.
-            Self::Anon | Self::User | Self::Asset => None,
+            Self::Anon | Self::User | Self::Asset | Self::AssetUser => None,
             // `rate = os.environ.get("AUTHENTICATION_RATE_LIMIT", "10/minute")`.
             Self::Authentication => Some(&settings.authentication_rate_limit),
             // `rate = "3/hour"`.
@@ -162,10 +169,27 @@ impl ThrottleClass {
             Self::ApiKey => request
                 .api_key()
                 .map(|api_key| format!("api_key:{api_key}")),
-            // `f"throttle_asset_{asset_id}"` (`asset.py:10-15`).
-            Self::Asset => request
-                .asset_id
-                .map(|asset_id| format!("throttle_asset_{asset_id}")),
+            // `f"throttle_asset_{request.user.pk}_{asset_id}"` when the
+            // caller is authenticated and the kwarg is truthy (`asset.py:11-18`).
+            Self::Asset => {
+                if !request.user.is_authenticated() {
+                    return None;
+                }
+                let asset_id = request.asset_id.filter(|value| !value.is_empty())?;
+                Some(format!(
+                    "throttle_asset_{}_{asset_id}",
+                    user_pk_string(request)
+                ))
+            }
+            // `if request.method != "POST" or not request.user.is_authenticated:
+            // return None; return f"throttle_asset_user_{request.user.pk}"`
+            // (`asset.py:19-28`).
+            Self::AssetUser => {
+                if request.method != http::Method::POST || !request.user.is_authenticated() {
+                    return None;
+                }
+                Some(format!("throttle_asset_user_{}", user_pk_string(request)))
+            }
         }
     }
 
@@ -176,6 +200,15 @@ impl ThrottleClass {
     pub fn emits_rate_limit_headers(self) -> bool {
         matches!(self, Self::ApiKey)
     }
+}
+
+/// `str(request.user.pk)` for the asset throttles, which already require an
+/// authenticated user. Python formats a missing pk as `None`.
+fn user_pk_string(request: &ThrottleRequest<'_>) -> String {
+    request
+        .user
+        .pk()
+        .map_or_else(|| "None".to_owned(), |pk| pk.to_string())
 }
 
 /// `request.user.pk if request.user.is_authenticated else get_ident(request)`.
@@ -220,6 +253,7 @@ mod tests {
             num_proxies: None,
             anon_rate: "30/minute",
             asset_rate: "5/minute",
+            asset_user_rate: "60/minute",
             email_verification_rate: "3/hour",
         }
     }
@@ -280,6 +314,13 @@ mod tests {
             ThrottleClass::Asset.rate(&settings).unwrap().num_requests,
             5
         );
+        assert_eq!(
+            ThrottleClass::AssetUser
+                .rate(&settings)
+                .unwrap()
+                .num_requests,
+            60
+        );
         assert!(matches!(
             ThrottleClass::User.rate(&settings),
             Err(Error::MissingRate("user"))
@@ -297,6 +338,7 @@ mod tests {
             user: &anonymous,
             headers: &map,
             remote_addr: Some("10.0.0.1"),
+            method: http::Method::GET,
             asset_id: Some("a1b2"),
             scope_override: None,
         };
@@ -314,10 +356,10 @@ mod tests {
                 .as_deref(),
             Some("throttle_email_verification_1.1.1.1,2.2.2.2")
         );
-        assert_eq!(
-            ThrottleClass::Asset.cache_key(&request).as_deref(),
-            Some("throttle_asset_a1b2")
-        );
+        // An anonymous caller is not throttled by AssetRateThrottle
+        // (`asset.py:11-13`).
+        assert_eq!(ThrottleClass::Asset.cache_key(&request), None);
+        assert_eq!(ThrottleClass::AssetUser.cache_key(&request), None);
         assert_eq!(ThrottleClass::ApiKey.cache_key(&request), None);
 
         // An authenticated caller: Anon skips, User/EmailVerification use pk.
@@ -328,6 +370,7 @@ mod tests {
             user: &authenticated,
             headers: &map,
             remote_addr: Some("10.0.0.1"),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };
@@ -347,6 +390,54 @@ mod tests {
     }
 
     #[test]
+    fn asset_throttle_keys_are_per_user_and_post_only() {
+        let settings = settings();
+        let map = headers(&[("x-forwarded-for", "1.1.1.1")]);
+        let pk = Uuid::parse_str("8f1c0d3e-0000-0000-0000-000000000001").unwrap();
+        let user = StaticUser::authenticated(pk);
+        let other_pk = Uuid::parse_str("8f1c0d3e-0000-0000-0000-000000000002").unwrap();
+        let other = StaticUser::authenticated(other_pk);
+        let request = ThrottleRequest {
+            settings: &settings,
+            user: &user,
+            headers: &map,
+            remote_addr: Some("10.0.0.1"),
+            method: http::Method::POST,
+            asset_id: Some("a1b2"),
+            scope_override: None,
+        };
+        assert_eq!(
+            ThrottleClass::Asset.cache_key(&request).as_deref(),
+            Some("throttle_asset_8f1c0d3e-0000-0000-0000-000000000001_a1b2")
+        );
+        assert_eq!(
+            ThrottleClass::AssetUser.cache_key(&request).as_deref(),
+            Some("throttle_asset_user_8f1c0d3e-0000-0000-0000-000000000001")
+        );
+        // GET is not capped by AssetUserRateThrottle.
+        let get_request = ThrottleRequest {
+            method: http::Method::GET,
+            ..request.clone()
+        };
+        assert_eq!(ThrottleClass::AssetUser.cache_key(&get_request), None);
+        // Empty asset_id is "not throttled", like Python falsiness.
+        let empty_request = ThrottleRequest {
+            asset_id: Some(""),
+            ..request.clone()
+        };
+        assert_eq!(ThrottleClass::Asset.cache_key(&empty_request), None);
+        // Another user has their own AssetRateThrottle bucket.
+        let other_request = ThrottleRequest {
+            user: &other,
+            ..request.clone()
+        };
+        assert_eq!(
+            ThrottleClass::Asset.cache_key(&other_request).as_deref(),
+            Some("throttle_asset_8f1c0d3e-0000-0000-0000-000000000002_a1b2")
+        );
+    }
+
+    #[test]
     fn api_key_becomes_part_of_the_key() {
         let settings = settings();
         let anonymous = StaticUser::anonymous();
@@ -356,6 +447,7 @@ mod tests {
             user: &anonymous,
             headers: &map,
             remote_addr: None,
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };

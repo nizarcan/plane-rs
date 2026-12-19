@@ -51,6 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         num_proxies: None,
         anon_rate: "30/minute",
         asset_rate: "5/minute",
+        asset_user_rate: "60/minute",
         email_verification_rate: "3/hour",
     };
     let user = StaticUser::anonymous();
@@ -75,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             user: &user,
             headers: &headers,
             remote_addr: Some(&ident),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };
@@ -99,6 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             user: &user,
             headers: &headers,
             remote_addr: Some(&ident),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };
@@ -111,6 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             user: &user,
             headers: &headers,
             remote_addr: Some(&ident),
+            method: http::Method::GET,
             asset_id: None,
             scope_override: None,
         };

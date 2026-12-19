@@ -47,7 +47,7 @@ use plane_db::JsonText;
 use plane_db::models::asset::FileAsset;
 use plane_drf::error::ViewError;
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
-use plane_serde::pyjson::Value as Json;
+use plane_serde::pyjson::{PyStr, Value as Json};
 use plane_storage::PresignPost;
 use uuid::Uuid;
 
@@ -105,11 +105,27 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         let size_limit = size.min(ctx.settings.limits.file_size_limit);
         let workspace = lookup::workspace_by_slug(client, slug).await?;
 
+        // `entity_id_field = self.get_entity_id_field(entity_type,
+        // entity_identifier)` and `if not can_bind_asset(request.user,
+        // workspace.id, entity_id_field, project_id)` (`v2.py:768-774`).
+        let column = entity_id_column(entity_type, true);
+        if !support::can_bind_asset(
+            client,
+            user,
+            workspace.id,
+            column,
+            Some(&entity_identifier),
+            Some(project_id),
+        )
+        .await?
+        {
+            return entities::invalid_entity_identifier();
+        }
+
         // `FileAsset.objects.create(…, project_id=project_id,
         // **self.get_entity_id_field(entity_type, entity_identifier))`: the
         // cover branch binds `project_id` twice, which is a `TypeError` raised
-        // before `create()` runs (`v2.py:658-667`).
-        let column = entity_id_column(entity_type, true);
+        // before `create()` runs (`v2.py:780-789`).
         if column == Some("project_id") {
             return Err(type_error(
                 "TypeError: got multiple values for keyword argument 'project_id'",
@@ -274,6 +290,37 @@ pub fn bulk<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             }
         }
 
+        // Only bind to an entity of this workspace and project. Anything else
+        // leaves the assets unbound, like an entity that no longer exists
+        // (`v2.py:929-938`); the response is still 204.
+        let entity_field = match asset.entity_type.as_deref() {
+            Some("ISSUE_DESCRIPTION") => Some("issue_id"),
+            Some("COMMENT_DESCRIPTION") => Some("comment_id"),
+            Some("PAGE_DESCRIPTION") => Some("page_id"),
+            Some("DRAFT_ISSUE_DESCRIPTION") => Some("draft_issue_id"),
+            _ => None,
+        };
+        if let Some(entity_field) = entity_field {
+            let raw = Json::Str(PyStr::from(entity_id.to_string()));
+            let bindable = match asset.workspace_id {
+                Some(workspace_id) => {
+                    support::can_bind_asset(
+                        client,
+                        user,
+                        workspace_id,
+                        Some(entity_field),
+                        Some(&raw),
+                        Some(project_id),
+                    )
+                    .await?
+                }
+                None => false,
+            };
+            if !bindable {
+                return Ok(ViewResponse::empty(204));
+            }
+        }
+
         if asset.entity_type.as_deref() == Some("ISSUE_DESCRIPTION") {
             // `try: assets.update(issue_id=entity_id, project_id=project_id)
             // except IntegrityError: pass` (`:802-805`).
@@ -294,32 +341,53 @@ pub fn bulk<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         }
 
         if asset.entity_type.as_deref() == Some("COMMENT_DESCRIPTION") {
-            // `:807-813` — note that this branch does not set `project_id`.
+            // `:948-954`: sets `project_id` too now.
             let result = execute_bulk(
                 client,
                 &write_a_queries::FILE_ASSETS_SET_COMMENT,
-                &[&entity_id, &asset_ids, &slug, &user, &project_id],
+                &[
+                    &entity_id,
+                    &project_id,
+                    &asset_ids,
+                    &slug,
+                    &user,
+                    &project_id,
+                ],
             )
             .await;
             swallow_integrity(result)?;
         }
 
         if asset.entity_type.as_deref() == Some("PAGE_DESCRIPTION") {
-            // `:815-816`, unguarded.
+            // `:956-957`, unguarded.
             execute_bulk(
                 client,
                 &write_a_queries::FILE_ASSETS_SET_PAGE,
-                &[&entity_id, &asset_ids, &slug, &user, &project_id],
+                &[
+                    &entity_id,
+                    &project_id,
+                    &asset_ids,
+                    &slug,
+                    &user,
+                    &project_id,
+                ],
             )
             .await?;
         }
 
         if asset.entity_type.as_deref() == Some("DRAFT_ISSUE_DESCRIPTION") {
-            // `:818-824`.
+            // `:959-965`.
             let result = execute_bulk(
                 client,
                 &write_a_queries::FILE_ASSETS_SET_DRAFT_ISSUE,
-                &[&entity_id, &asset_ids, &slug, &user, &project_id],
+                &[
+                    &entity_id,
+                    &project_id,
+                    &asset_ids,
+                    &slug,
+                    &user,
+                    &project_id,
+                ],
             )
             .await;
             swallow_integrity(result)?;

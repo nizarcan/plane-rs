@@ -166,7 +166,9 @@ fn members<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
     Box::pin(async move {
         let anchor = ctx.kwarg("anchor").ok_or(ViewError::Key)?;
         let client = client(ctx)?;
-        let Some(board) = board::board_by_anchor(client, anchor).await? else {
+        // `DeployBoard.objects.filter(anchor=anchor,
+        // entity_name="project").first()` (`project.py:69`).
+        let Some(board) = board::published_board(client, anchor).await? else {
             return Ok(error_body(404, "Invalid anchor"));
         };
         let statement = queries::MEMBER_ROWS.prepare(client).await?;

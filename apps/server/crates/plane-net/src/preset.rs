@@ -20,9 +20,9 @@
 //! | `GITHUB_ORG_MEMBERSHIP` | `authentication/provider/oauth/github.py:144` | GET | none | 30 | off | env |
 //! | `GITEA_EMAILS` | `authentication/provider/oauth/gitea.py:120` | GET | none | 30 | off | env |
 //! | `GITLAB_*` | `authentication/provider/oauth/gitlab.py` | GET | none | 30 | off | env |
-//! | `UNSPLASH` | `app/views/external/base.py:242` | GET | none | 30 | off | env |
+//! | `UNSPLASH` | `app/views/external/base.py:243` | GET | 10 s | never | off | env |
 //! | `GITHUB_RELEASES` | `license/management/commands/register_instance.py:42` | GET | 10 s | 30 | off | env |
-//! | `LIVE_CONVERT` | `bgtasks/copy_s3_object.py:82` | POST | none | 30 | off | env |
+//! | `LIVE_CONVERT` | `bgtasks/copy_s3_object.py:82` | POST | 30 s | 30 | off | env |
 //! | `TELEMETRY` | `license/bgtasks/telemetry_metrics.py:347` | POST | 10 s | never | on, pinning | off |
 //! | `LLM` | `app/views/external/base.py:131` (OpenAI SDK) | POST | 600 s | SDK | off | env |
 //!
@@ -50,11 +50,13 @@
 //!   does not set one. The vendored OAuth code does not, so a Gitea/GitLab
 //!   token endpoint sees that string today; the presets reproduce it. Bump it
 //!   when `apps/api/base.txt` moves.
-//! * **Body limits.** Only the avatar download caps the body
+//! * **Body limits.** The avatar download caps the body
 //!   (`DATA_UPLOAD_MAX_MEMORY_SIZE`), because it reads incrementally. Webhook
-//!   delivery and link unfurling read the **whole** body with no limit in
-//!   Python; those presets keep `max_body_bytes = None` so behaviour does not
-//!   change. Callers that want a cap can set it on the request.
+//!   delivery and link unfurling stream the response and apply
+//!   `plane.utils.url_security.read_capped_body` through
+//!   [`crate::PinnedStreamResponse::read_capped_body`]; their presets keep
+//!   `max_body_bytes = None`. Callers that want a cap can set it on the
+//!   request or use the streaming fetch.
 //! * **gzip.** `requests` advertises `gzip, deflate` and decompresses; the
 //!   presets send the same header and reqwest decodes it.
 //! * **`UNSPLASH`** sends `Content-Type: application/json` on a *GET*; that is
@@ -290,13 +292,14 @@ pub const GITLAB_OAUTH: Preset = preset(
     None,
 );
 
-/// `requests.get(url, headers={"Content-Type": "application/json"})`.
+/// `requests.get(url, params=..., headers={"Content-Type": "application/json"},
+/// allow_redirects=False, timeout=10)` (`external/base.py:243`).
 pub const UNSPLASH: Preset = preset(
     "unsplash",
-    "apps/api/plane/app/views/external/base.py:242",
+    "apps/api/plane/app/views/external/base.py:243",
     false,
+    Some(10),
     None,
-    Some(REQUESTS_REDIRECT_LIMIT),
     ProxyMode::Environment,
     REQUESTS_USER_AGENT,
     &[("Content-Type", "application/json")],
@@ -316,13 +319,14 @@ pub const GITHUB_RELEASES: Preset = preset(
     None,
 );
 
-/// `requests.post(LIVE_URL + "/convert-document/", json=...)`; the URL comes
-/// from deployment configuration, not from a user, so it is not SSRF-guarded.
+/// `requests.post(LIVE_URL + "/convert-document/", json=..., timeout=30)`
+/// (`copy_s3_object.py:82-87`); the URL comes from deployment configuration, not
+/// from a user, so it is not SSRF-guarded.
 pub const LIVE_CONVERT: Preset = preset(
     "live-convert",
     "apps/api/plane/bgtasks/copy_s3_object.py:82",
     false,
-    None,
+    Some(30),
     Some(REQUESTS_REDIRECT_LIMIT),
     ProxyMode::Environment,
     REQUESTS_USER_AGENT,
@@ -406,5 +410,13 @@ mod tests {
         assert!(!WEBHOOK.follows_redirects());
         assert_eq!(WEBHOOK.timeout, Some(Duration::from_secs(30)));
         assert_eq!(WEBHOOK.user_agent, "Autopilot");
+    }
+
+    #[test]
+    fn unsplash_and_live_convert_have_the_target_timeouts() {
+        assert_eq!(UNSPLASH.timeout, Some(Duration::from_secs(10)));
+        assert!(!UNSPLASH.follows_redirects());
+        assert_eq!(LIVE_CONVERT.timeout, Some(Duration::from_secs(30)));
+        assert!(LIVE_CONVERT.follows_redirects());
     }
 }

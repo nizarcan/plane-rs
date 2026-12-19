@@ -25,7 +25,6 @@ pub mod api_module;
 pub mod api_project;
 pub mod api_state;
 pub mod api_sticky;
-pub mod api_user;
 pub mod api_workspace;
 pub mod app_analytic;
 pub mod app_api;

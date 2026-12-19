@@ -16,7 +16,9 @@
 //! exported, archived projects and soft-deleted issues are not. The filter Q
 //! (`export_task.py:154-167`) requires the initiator's active project
 //! membership and lets a guest see only their own issues unless the project
-//! has `guest_view_all_features`.
+//! has `guest_view_all_features`. Relation expansion uses
+//! `visible_relation_prefetches(initiated_by_id)` (`:185`), so a related work
+//! item the initiator may not view is left out of the export.
 //!
 //! # Serializer
 //!
@@ -284,7 +286,7 @@ async fn run(
         "{}/export-{}-{}-{}.zip",
         workspace_id,
         arguments.slug,
-        arguments.token_id.chars().take(6).collect::<String>(),
+        arguments.token_id,
         now.format("%Y-%m-%d")
     );
     storage.export_upload(&key, &archive).await?;
@@ -448,14 +450,15 @@ async fn fetch_issues(
         by_id.insert(*id, index);
     }
 
-    // `prefetch_related("assignees")`: `IssueAssignee.objects` filters
-    // `deleted_at`; the user join is a plain FK and `get_assignees` drops
-    // inactive users in Python.
+    // `Prefetch("issue_assignee", queryset=IssueAssignee.objects.select_related("assignee"))`
+    // plus `get_assignees`' soft-delete and active-user filters
+    // (`export_task.py:174-177`; `porters/serializers/issue.py:71-79`).
     for row in client
         .query(
             "SELECT ia.issue_id, u.first_name, u.last_name, u.is_active \
              FROM issue_assignees ia JOIN users u ON u.id = ia.assignee_id \
-             WHERE ia.issue_id = ANY($1::uuid[]) AND ia.deleted_at IS NULL",
+             WHERE ia.issue_id = ANY($1::uuid[]) AND ia.deleted_at IS NULL \
+             ORDER BY ia.created_at DESC",
             &[&ids],
         )
         .await?
@@ -473,12 +476,15 @@ async fn fetch_issues(
         );
     }
 
-    // `prefetch_related("issue_subscribers", select_related("subscriber"))`.
+    // `Prefetch("issue_subscribers",
+    // queryset=IssueSubscriber.objects.select_related("subscriber"))`
+    // (`export_task.py:180-183`), preserving the model's `-created_at` order.
     for row in client
         .query(
             "SELECT s.issue_id, u.first_name, u.last_name \
              FROM issue_subscribers s JOIN users u ON u.id = s.subscriber_id \
-             WHERE s.issue_id = ANY($1::uuid[]) AND s.deleted_at IS NULL",
+             WHERE s.issue_id = ANY($1::uuid[]) AND s.deleted_at IS NULL \
+             ORDER BY s.created_at DESC",
             &[&ids],
         )
         .await?
@@ -574,20 +580,22 @@ async fn fetch_issues(
         );
     }
 
-    // `issue_relation` (outgoing) and `issue_related` (incoming);
-    // `IssueRelation.Meta.ordering = ("-created_at",)`.
-    for row in client
-        .query(
-            "SELECT ir.issue_id, ir.relation_type, ri.sequence_id, p.identifier \
-             FROM issue_relations ir \
-             JOIN issues ri ON ri.id = ir.related_issue_id \
-             JOIN projects p ON p.id = ri.project_id \
-             WHERE ir.issue_id = ANY($1::uuid[]) AND ir.deleted_at IS NULL \
-             ORDER BY ir.created_at DESC",
-            &[&ids],
-        )
-        .await?
-    {
+    // `visible_relation_prefetches(initiator)` (`export_task.py:185`):
+    // `issue_relation` (outgoing) keeps relations whose related issue the
+    // initiator may view; `issue_related` (incoming) keeps relations whose
+    // issue the initiator may view; `IssueRelation.Meta.ordering =
+    // ("-created_at",)`.
+    let outgoing_sql = format!(
+        "SELECT ir.issue_id, ir.relation_type, ri.sequence_id, p.identifier \
+         FROM issue_relations ir \
+         JOIN issues ri ON ri.id = ir.related_issue_id \
+         JOIN projects p ON p.id = ri.project_id \
+         WHERE ir.issue_id = ANY($1::uuid[]) AND ir.deleted_at IS NULL \
+           AND {} \
+         ORDER BY ir.created_at DESC",
+        plane_permissions::visible_issue_sql("ri", "$2")
+    );
+    for row in client.query(&outgoing_sql, &[&ids, &initiated_by]).await? {
         let relation_type: String = row.try_get(1)?;
         let identifier: String = row.try_get(3)?;
         let sequence_id: i32 = row.try_get(2)?;
@@ -603,18 +611,17 @@ async fn fetch_issues(
             ),
         );
     }
-    for row in client
-        .query(
-            "SELECT ir.related_issue_id, ir.relation_type, i.sequence_id, p.identifier \
-             FROM issue_relations ir \
-             JOIN issues i ON i.id = ir.issue_id \
-             JOIN projects p ON p.id = i.project_id \
-             WHERE ir.related_issue_id = ANY($1::uuid[]) AND ir.deleted_at IS NULL \
-             ORDER BY ir.created_at DESC",
-            &[&ids],
-        )
-        .await?
-    {
+    let incoming_sql = format!(
+        "SELECT ir.related_issue_id, ir.relation_type, i.sequence_id, p.identifier \
+         FROM issue_relations ir \
+         JOIN issues i ON i.id = ir.issue_id \
+         JOIN projects p ON p.id = i.project_id \
+         WHERE ir.related_issue_id = ANY($1::uuid[]) AND ir.deleted_at IS NULL \
+           AND {} \
+         ORDER BY ir.created_at DESC",
+        plane_permissions::visible_issue_sql("i", "$2")
+    );
+    for row in client.query(&incoming_sql, &[&ids, &initiated_by]).await? {
         let relation_type: String = row.try_get(1)?;
         let identifier: String = row.try_get(3)?;
         let sequence_id: i32 = row.try_get(2)?;

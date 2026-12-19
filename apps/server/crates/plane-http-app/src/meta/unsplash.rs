@@ -13,21 +13,18 @@
 //!    body `[]`. This is what the fixture's instance configuration produces
 //!    (`value = ""`, `is_encrypted = true`), and therefore what the
 //!    differential scenario compares.
-//! 2. **A key**: `requests.get(url, headers={"Content-Type": "application/json"})`
-//!    with **no timeout** and `requests`' 30-redirect limit, then
+//! 2. **A key**: `requests.get(url, params=params, headers={"Content-Type":
+//!    "application/json"}, allow_redirects=False, timeout=10)`, then
 //!    `Response(resp.json(), status=resp.status_code)` — Unsplash's own JSON
-//!    re-rendered by DRF, with Unsplash's status. The call site is the
-//!    `UNSPLASH` preset of `crates/plane-net` (DECISIONS.md D9), which is the
-//!    same transport policy: environment proxies, no SSRF pinning (the host is
-//!    a constant), `python-requests/2.33.0`, gzip/deflate, `Accept: */*` and
+//!    re-rendered by DRF, with Unsplash's status. `params` are urlencoded in
+//!    insertion order (`client_id`, `page`, `per_page`, then `query` when
+//!    truthy) so caller values cannot add or override parameters. A
+//!    `RequestException`/`ValueError` answers 502
+//!    `{"error": "Could not reach Unsplash"}` (`external/base.py:234-246`).
+//!    The call site is the `UNSPLASH` preset of `crates/plane-net`
+//!    (DECISIONS.md D9): environment proxies, no SSRF pinning (the host is a
+//!    constant), `python-requests/2.33.0`, gzip/deflate, `Accept: */*` and
 //!    the call site's `Content-Type` header on a GET.
-//!
-//! Two upstream details are preserved rather than fixed:
-//!
-//! * the search URL has a **literal `$`** before the page number
-//!   (`external/base.py:235`): `…&page=$1&per_page=1`. Unsplash ignores the
-//!   unknown `page$` parameter, so a search always returns its first page;
-//! * neither the access key nor `query` is URL-encoded before interpolation.
 //!
 //! ## Where the key comes from
 //!
@@ -99,8 +96,9 @@ async fn fetch(
 ) -> Result<ViewResponse, ViewError> {
     let url = request_url(base, access_key, query, page, per_page);
 
-    // No timeout, `requests`' redirect limit, environment proxies.
-    let (response, _) = engine()
+    // `requests.get(..., allow_redirects=False, timeout=10)`: environment
+    // proxies, redirects off, 10 s socket timeout, no SSRF pinning.
+    let (response, _) = match engine()
         .fetch(
             &preset::UNSPLASH,
             Method::GET,
@@ -109,10 +107,20 @@ async fn fetch(
             &OutboundRequest::new(),
         )
         .await
-        .map_err(|error| ViewError::Unknown(format!("the Unsplash request failed: {error}")))?;
+    {
+        Ok(response) => response,
+        Err(error) if error.is_value_error() || error.is_request_exception() => {
+            return Ok(unreachable());
+        }
+        Err(error) => {
+            return Err(ViewError::Unknown(format!(
+                "the Unsplash request failed: {error}"
+            )));
+        }
+    };
 
     // `resp.json()` is `json.loads(resp.text)`: a decode error is a `ValueError`
-    // subclass, i.e. a 500 through `handle_exception`, and the body is
+    // caught by the endpoint and answered as 502. A successful body is
     // re-rendered by DRF's `JSONRenderer`.
     let text = response.text();
     if text.trim() == "null" {
@@ -124,13 +132,26 @@ async fn fetch(
         ));
     }
     let mut body = Vec::with_capacity(text.len());
-    plane_serde::transcode_json(Dialect::Drf, &text, &mut body).map_err(|error| {
-        ViewError::Unknown(format!("the Unsplash response was not JSON: {error}"))
-    })?;
+    if plane_serde::transcode_json(Dialect::Drf, &text, &mut body).is_err() {
+        return Ok(unreachable());
+    }
     Ok(ViewResponse::raw(response.status, APPLICATION_JSON, body))
 }
 
-/// `f"…{UNSPLASH_ACCESS_KEY}…"` (`external/base.py:234-238`).
+/// `Response({"error": "Could not reach Unsplash"}, status=502)`
+/// (`external/base.py:245-246`).
+fn unreachable() -> ViewResponse {
+    ViewResponse::raw(
+        502,
+        APPLICATION_JSON,
+        br#"{"error":"Could not reach Unsplash"}"#.to_vec(),
+    )
+}
+
+/// The Unsplash URL for `params = {"client_id": …, "page": …, "per_page": …}`
+/// plus `"query"` when the query string is truthy, urlencoded the way
+/// `requests` does (`requests/models.py:_encode_params` ->
+/// `urllib.parse.urlencode`, i.e. `quote_plus` with `safe=""`).
 ///
 /// `base` is a parameter instead of the constant so the keyed branch can be
 /// exercised against a local stub; the handler always passes [`BASE_URL`].
@@ -141,13 +162,53 @@ fn request_url(
     page: &str,
     per_page: &str,
 ) -> String {
-    match query {
-        // `if query:` — an empty `?query=` is falsy in Python.
-        Some(query) if !query.is_empty() => format!(
-            "{base}/search/photos/?client_id={access_key}&query={query}&page=${page}&per_page={per_page}"
-        ),
-        _ => format!("{base}/photos/?client_id={access_key}&page={page}&per_page={per_page}"),
+    let search = query.is_some_and(|query| !query.is_empty());
+    let path = if search {
+        "/search/photos/"
+    } else {
+        "/photos/"
+    };
+    let mut params: Vec<(&str, &str)> = vec![
+        ("client_id", access_key),
+        ("page", page),
+        ("per_page", per_page),
+    ];
+    if let Some(query) = query.filter(|query| !query.is_empty()) {
+        params.push(("query", query));
     }
+    let encoded = params
+        .into_iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                urlencode_component(key),
+                urlencode_component(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}{path}?{encoded}")
+}
+
+/// `urllib.parse.quote_plus(value, safe="")`: UTF-8 bytes, unreserved
+/// `A-Za-z0-9_.-~` kept, space as `+`, everything else `%XX` uppercase.
+fn urlencode_component(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for &byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push(HEX[usize::from(other >> 4)] as char);
+                out.push(HEX[usize::from(other & 0x0f)] as char);
+            }
+        }
+    }
+    out
 }
 
 /// The process-wide outbound client. `HttpEngine::system()` holds the TLS
@@ -202,13 +263,23 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn the_search_url_keeps_the_literal_dollar_sign() {
-        // `external/base.py:235`: `…&page=${page}&per_page=${per_page}` — the
-        // `$` is a bug, and Unsplash ignores the resulting `page$` parameter.
+    fn the_search_url_encodes_params_in_order() {
+        // `external/base.py:235-238`: params dict insertion order is
+        // client_id, page, per_page, then query; requests urlencodes values.
         assert_eq!(
             request_url(BASE_URL, "key", Some("plane"), "2", "5"),
-            "https://api.unsplash.com/search/photos/?client_id=key&query=plane&page=$2&per_page=5"
+            "https://api.unsplash.com/search/photos/?client_id=key&page=2&per_page=5&query=plane"
         );
+    }
+
+    #[test]
+    fn caller_query_values_cannot_add_or_override_parameters() {
+        assert_eq!(
+            request_url(BASE_URL, "key", Some("cats&client_id=other"), "2", "5"),
+            "https://api.unsplash.com/search/photos/?client_id=key&page=2&per_page=5&query=cats%26client_id%3Dother"
+        );
+        // `quote_plus`: space becomes `+`, unreserved characters stay.
+        assert_eq!(urlencode_component("a b/~._-é"), "a+b%2F~._-%C3%A9");
     }
 
     #[test]
@@ -261,10 +332,10 @@ mod tests {
             .expect("the stub answers");
         let recorded = stub.await.expect("stub task");
 
-        // The request line is `requests`' URL, `$` included.
+        // The request line is `requests`' encoded URL, in params order.
         assert!(
             recorded.starts_with(
-                "GET /search/photos/?client_id=test-key&query=plane&page=$3&per_page=7 HTTP/1.1"
+                "GET /search/photos/?client_id=test-key&page=3&per_page=7&query=plane HTTP/1.1"
             ),
             "{recorded}"
         );
@@ -299,10 +370,11 @@ mod tests {
         );
     }
 
-    /// The status is Unsplash's, and a body that is not JSON is a 500 — Python
-    /// raises `requests.exceptions.JSONDecodeError` there.
+    /// The status is Unsplash's for valid JSON; a non-JSON body raises
+    /// `requests.exceptions.JSONDecodeError` (a `ValueError`), answered 502
+    /// `{"error":"Could not reach Unsplash"}`.
     #[tokio::test]
-    async fn a_non_json_body_is_a_rendering_failure_at_the_upstream_status() {
+    async fn a_non_json_body_is_a_bad_gateway() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("local addr").port();
         tokio::spawn(async move {
@@ -316,9 +388,80 @@ mod tests {
                 .await
                 .expect("write");
         });
-        let error = fetch(&format!("http://127.0.0.1:{port}"), "k", None, "1", "20")
+        let response = fetch(&format!("http://127.0.0.1:{port}"), "k", None, "1", "20")
             .await
-            .expect_err("json.loads fails");
-        assert!(matches!(error, ViewError::Unknown(_)), "{error:?}");
+            .expect("caught ValueError");
+        let ViewResponse::Raw {
+            status,
+            content_type,
+            body,
+            ..
+        } = response
+        else {
+            panic!("a raw response");
+        };
+        assert_eq!(status, 502);
+        assert_eq!(content_type, APPLICATION_JSON);
+        assert_eq!(
+            String::from_utf8(body).expect("utf-8"),
+            r#"{"error":"Could not reach Unsplash"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_error_is_a_bad_gateway() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        let response = fetch(&format!("http://127.0.0.1:{port}"), "k", None, "1", "20")
+            .await
+            .expect("caught RequestException");
+        let ViewResponse::Raw {
+            status,
+            content_type,
+            body,
+            ..
+        } = response
+        else {
+            panic!("a raw response");
+        };
+        assert_eq!(status, 502);
+        assert_eq!(content_type, APPLICATION_JSON);
+        assert_eq!(
+            String::from_utf8(body).expect("utf-8"),
+            r#"{"error":"Could not reach Unsplash"}"#
+        );
+    }
+
+    /// `allow_redirects=False`: a 3xx is not followed; if its body is valid
+    /// JSON the upstream status is returned, never a second request.
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&hits);
+        let target_port = port;
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut chunk = [0u8; 1024];
+                let _ = socket.read(&mut chunk).await;
+                let body = "{}";
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/other\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let response = fetch(&format!("http://127.0.0.1:{port}"), "k", None, "1", "20")
+            .await
+            .expect("response rendered");
+        assert_eq!(response.status(), 302);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

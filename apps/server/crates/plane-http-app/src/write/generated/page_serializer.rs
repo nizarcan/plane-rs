@@ -119,111 +119,6 @@ pub const FIELDS: &[FieldSpec] = &[
         }),
     },
     FieldSpec {
-        name: "parent",
-        source: "parent",
-        python_class: "PrimaryKeyRelatedField",
-        kind: FieldKind::PrimaryKey,
-        required: false,
-        write_only: false,
-        allow_null: true,
-        allow_blank: false,
-        allow_empty: true,
-        default: None,
-        max_length: None,
-        min_length: None,
-        min_value: None,
-        max_value: None,
-        choices: &[],
-        input_formats: &[],
-        related_model: Some("db.Page"),
-        related_table: Some("pages"),
-        child: None,
-    },
-    FieldSpec {
-        name: "is_locked",
-        source: "is_locked",
-        python_class: "BooleanField",
-        kind: FieldKind::Boolean,
-        required: false,
-        write_only: false,
-        allow_null: false,
-        allow_blank: false,
-        allow_empty: true,
-        default: None,
-        max_length: None,
-        min_length: None,
-        min_value: None,
-        max_value: None,
-        choices: &[],
-        input_formats: &[],
-        related_model: None,
-        related_table: None,
-        child: None,
-    },
-    FieldSpec {
-        name: "archived_at",
-        source: "archived_at",
-        python_class: "DateField",
-        kind: FieldKind::Date,
-        required: false,
-        write_only: false,
-        allow_null: true,
-        allow_blank: false,
-        allow_empty: true,
-        default: None,
-        max_length: None,
-        min_length: None,
-        min_value: None,
-        max_value: None,
-        choices: &[],
-        input_formats: &["iso-8601"],
-        related_model: None,
-        related_table: None,
-        child: None,
-    },
-    FieldSpec {
-        name: "created_by",
-        source: "created_by",
-        python_class: "PrimaryKeyRelatedField",
-        kind: FieldKind::PrimaryKey,
-        required: false,
-        write_only: false,
-        allow_null: true,
-        allow_blank: false,
-        allow_empty: true,
-        default: None,
-        max_length: None,
-        min_length: None,
-        min_value: None,
-        max_value: None,
-        choices: &[],
-        input_formats: &[],
-        related_model: Some("db.User"),
-        related_table: Some("users"),
-        child: None,
-    },
-    FieldSpec {
-        name: "updated_by",
-        source: "updated_by",
-        python_class: "PrimaryKeyRelatedField",
-        kind: FieldKind::PrimaryKey,
-        required: false,
-        write_only: false,
-        allow_null: true,
-        allow_blank: false,
-        allow_empty: true,
-        default: None,
-        max_length: None,
-        min_length: None,
-        min_value: None,
-        max_value: None,
-        choices: &[],
-        input_formats: &[],
-        related_model: Some("db.User"),
-        related_table: Some("users"),
-        child: None,
-    },
-    FieldSpec {
         name: "view_props",
         source: "view_props",
         python_class: "JSONField",
@@ -372,6 +267,20 @@ pub const READ_ONLY_FIELDS: &[ReadOnlySpec] = &[
         reason: "read_only",
     },
     ReadOnlySpec {
+        name: "is_locked",
+        source: "is_locked",
+        python_class: "BooleanField",
+        kind: FieldKind::Boolean,
+        reason: "Meta.read_only_fields",
+    },
+    ReadOnlySpec {
+        name: "archived_at",
+        source: "archived_at",
+        python_class: "DateField",
+        kind: FieldKind::Date,
+        reason: "Meta.read_only_fields",
+    },
+    ReadOnlySpec {
         name: "workspace",
         source: "workspace",
         python_class: "PrimaryKeyRelatedField",
@@ -383,14 +292,28 @@ pub const READ_ONLY_FIELDS: &[ReadOnlySpec] = &[
         source: "created_at",
         python_class: "DateTimeField",
         kind: FieldKind::DateTime,
-        reason: "editable=False model field",
+        reason: "Meta.read_only_fields",
     },
     ReadOnlySpec {
         name: "updated_at",
         source: "updated_at",
         python_class: "DateTimeField",
         kind: FieldKind::DateTime,
-        reason: "editable=False model field",
+        reason: "Meta.read_only_fields",
+    },
+    ReadOnlySpec {
+        name: "created_by",
+        source: "created_by",
+        python_class: "PrimaryKeyRelatedField",
+        kind: FieldKind::PrimaryKey,
+        reason: "Meta.read_only_fields",
+    },
+    ReadOnlySpec {
+        name: "updated_by",
+        source: "updated_by",
+        python_class: "PrimaryKeyRelatedField",
+        kind: FieldKind::PrimaryKey,
+        reason: "Meta.read_only_fields",
     },
     ReadOnlySpec {
         name: "description_binary",
@@ -416,54 +339,6 @@ plane_db::plane_query! {
     /// Bind order: `$1` the pk.
     PK_LABELS = "write_pk_page_serializer_labels",
     "SELECT \"labels\".\"id\" AS \"pk\" FROM \"labels\" WHERE (\"labels\".\"deleted_at\" IS NULL AND \"labels\".\"id\" IN ($1))",
-    [("pk", Uuid)]
-}
-
-plane_db::plane_query! {
-    /// `PrimaryKeyRelatedField` lookup for `parent`
-    /// (`db.Page`, `SoftDeletionManager`): DRF runs
-    /// `queryset.get(pk=…)` (`rest_framework/relations.py:252-265`);
-    /// this is that queryset compiled by Django's SQL compiler, with the
-    /// select list replaced by the pk and the ordering dropped. Whatever
-    /// the field's manager hides (soft-deleted, triage, archived or draft
-    /// rows, depending on the queryset) is DRF's `does_not_exist`, exactly
-    /// as in Python.
-    ///
-    /// Bind order: `$1` the pk.
-    PK_PARENT = "write_pk_page_serializer_parent",
-    "SELECT \"pages\".\"id\" AS \"pk\" FROM \"pages\" WHERE (\"pages\".\"deleted_at\" IS NULL AND \"pages\".\"id\" = $1)",
-    [("pk", Uuid)]
-}
-
-plane_db::plane_query! {
-    /// `PrimaryKeyRelatedField` lookup for `created_by`
-    /// (`db.User`, `UserManager`): DRF runs
-    /// `queryset.get(pk=…)` (`rest_framework/relations.py:252-265`);
-    /// this is that queryset compiled by Django's SQL compiler, with the
-    /// select list replaced by the pk and the ordering dropped. Whatever
-    /// the field's manager hides (soft-deleted, triage, archived or draft
-    /// rows, depending on the queryset) is DRF's `does_not_exist`, exactly
-    /// as in Python.
-    ///
-    /// Bind order: `$1` the pk.
-    PK_CREATED_BY = "write_pk_page_serializer_created_by",
-    "SELECT \"users\".\"id\" AS \"pk\" FROM \"users\" WHERE \"users\".\"id\" = $1",
-    [("pk", Uuid)]
-}
-
-plane_db::plane_query! {
-    /// `PrimaryKeyRelatedField` lookup for `updated_by`
-    /// (`db.User`, `UserManager`): DRF runs
-    /// `queryset.get(pk=…)` (`rest_framework/relations.py:252-265`);
-    /// this is that queryset compiled by Django's SQL compiler, with the
-    /// select list replaced by the pk and the ordering dropped. Whatever
-    /// the field's manager hides (soft-deleted, triage, archived or draft
-    /// rows, depending on the queryset) is DRF's `does_not_exist`, exactly
-    /// as in Python.
-    ///
-    /// Bind order: `$1` the pk.
-    PK_UPDATED_BY = "write_pk_page_serializer_updated_by",
-    "SELECT \"users\".\"id\" AS \"pk\" FROM \"users\" WHERE \"users\".\"id\" = $1",
     [("pk", Uuid)]
 }
 
@@ -499,17 +374,6 @@ pub async fn validate(s: &mut Serializer<'_>, client: &Client) -> Result<(), Vie
                 query: &PK_LABELS,
             },
         )
-        .await?;
-    let _ = s
-        .primary_key_field(client, "parent", true, &PK_PARENT)
-        .await?;
-    let _ = s.bool_field("is_locked");
-    let _ = s.date_field("archived_at", true, &["iso-8601"]);
-    let _ = s
-        .primary_key_field(client, "created_by", true, &PK_CREATED_BY)
-        .await?;
-    let _ = s
-        .primary_key_field(client, "updated_by", true, &PK_UPDATED_BY)
         .await?;
     let _ = s.json_field("view_props", false);
     let _ = s.json_field("logo_props", false);

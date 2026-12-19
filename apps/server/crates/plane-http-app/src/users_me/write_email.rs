@@ -58,12 +58,18 @@ use crate::common::{client, jobs};
 use crate::views::write_support::{Body, body_get, python_type_name};
 use crate::write::{self, email, repr::python_repr};
 
-/// `EMAIL_UPDATE_CODES_PER_TARGET` (`plane/app/views/user/base.py:60`).
+/// `EMAIL_UPDATE_CODES_PER_TARGET` (`plane/app/views/user/base.py:62`).
 const CODES_PER_TARGET: i64 = 5;
-/// `EMAIL_UPDATE_CODES_WINDOW` (`plane/app/views/user/base.py:61`).
+/// `EMAIL_UPDATE_CODES_WINDOW` (`plane/app/views/user/base.py:63`).
 const CODES_WINDOW: i64 = 3600;
+/// `EMAIL_UPDATE_GUESSES_PER_TARGET` (`plane/app/views/user/base.py:65`): code
+/// guesses per target address, across all accounts and codes; issuing a new
+/// code does not reset it.
+const GUESSES_PER_TARGET: i64 = 20;
+/// `EMAIL_UPDATE_GUESSES_WINDOW` (`plane/app/views/user/base.py:66`).
+const GUESSES_WINDOW: i64 = 86400;
 /// `MagicCodeProvider.MAX_VERIFY_ATTEMPTS`
-/// (`plane/authentication/provider/credentials/magic_code.py:28`).
+/// (`plane/authentication/provider/credentials/magic_code.py:25`).
 const MAX_VERIFY_ATTEMPTS: i64 = 5;
 
 // ---------------------------------------------------------------------------
@@ -147,14 +153,17 @@ pub fn generate_code<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
     })
 }
 
-/// The outcome of the `try:` block at `base.py:213-248`.
+/// The outcome of the `try:` block at `base.py:220-266`.
 enum Verified {
     /// The stored code matched and the attempt budget was not exhausted.
     Ok,
-    /// `if not cached_data` (`:224-229`).
+    /// `if not cached_data` (`:231-236`).
     Expired,
-    /// `attempts > 5 or not compare_digest(...)` (`:234-242`).
+    /// `attempts > 5 or not compare_digest(...)` (`:254-265`).
     Invalid,
+    /// `cache.incr(guesses_key) > EMAIL_UPDATE_GUESSES_PER_TARGET`
+    /// (`:240-246`), answered with a 429.
+    TooManyGuesses,
 }
 
 // ---------------------------------------------------------------------------
@@ -200,11 +209,22 @@ pub fn update_email<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             let attempts = cache.incr(&attempts_key, 1).await?;
             let cached = cache.get(&cache_key).await?;
 
-            // `if not cached_data` (`:224`): a missing key, but also a stored
+            // `if not cached_data` (`:231`): a missing key, but also a stored
             // falsy value, answers "expired or invalid".
             let Some(cached) = cached.filter(python_truthy) else {
                 return Ok(Verified::Expired);
             };
+            // Only a comparison against a live code spends the per-target
+            // budget, so requests made without a code cannot use up the budget
+            // of the account that has one (`:238-246`).
+            let guesses_key = guesses_key(&new_email);
+            cache
+                .add(&guesses_key, &PyValue::int(0), Some(GUESSES_WINDOW))
+                .await?;
+            let guesses = cache.incr(&guesses_key, 1).await?;
+            if guesses > GUESSES_PER_TARGET {
+                return Ok(Verified::TooManyGuesses);
+            }
             let stored = json_token(cached)?;
 
             // `attempts > 5 or not secrets.compare_digest(...)` (`:234-236`).
@@ -238,6 +258,12 @@ pub fn update_email<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             Ok(Verified::Invalid) => {
                 return Ok(crate::write::error_body(400, "Invalid verification code"));
             }
+            Ok(Verified::TooManyGuesses) => {
+                return Ok(crate::write::error_body(
+                    429,
+                    "Too many verification attempts. Please try again later.",
+                ));
+            }
             Err(_) => {
                 return Ok(crate::write::error_body(
                     400,
@@ -253,12 +279,17 @@ pub fn update_email<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
 
         let old_email = user.email.clone();
         user.email = Some(new_email.clone());
-        // Reset email verification status when email is changed.
-        user.is_email_verified = false;
-        let user = save_user(client, user).await?;
+        // The new address was confirmed with the code mailed to it
+        // (`base.py:274-275`).
+        user.is_email_verified = true;
+        // The new email and ending every session commit together, so the email
+        // never changes while a session opened elsewhere keeps using the
+        // account (`:276-283`).
+        let user = save_user_and_delete_sessions(client, user).await?;
 
-        // `cache.delete(cache_key)` — the verify-attempts counter is left
-        // behind (`:263-264`).
+        // `cache.delete(cache_key)` once the change has committed — the
+        // verify-attempts and per-target guess counters are left behind
+        // (`:286-287`).
         cache.delete(&cache_key).await?;
 
         // `logout(request)` (`:266-267`): flush + the middleware's cookie
@@ -287,6 +318,29 @@ pub fn update_email<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
 // ---------------------------------------------------------------------------
 // Shared with the deactivation path
 // ---------------------------------------------------------------------------
+
+/// `user.save()` and `Session.objects.filter(user_id=str(user.id)).delete()`
+/// inside `transaction.atomic()` (`base.py:276-283`): the email change commits
+/// only together with the end of every session, and a failure rolls both back.
+async fn save_user_and_delete_sessions(client: &Client, user: User) -> Result<User, ViewError> {
+    client.batch_execute("BEGIN").await?;
+    let result: Result<User, ViewError> = async {
+        let saved = save_user(client, user).await?;
+        plane_auth::session::delete_all_for_user(client, saved.id).await?;
+        Ok(saved)
+    }
+    .await;
+    match result {
+        Ok(saved) => {
+            client.batch_execute("COMMIT").await?;
+            Ok(saved)
+        }
+        Err(error) => {
+            let _ = client.batch_execute("ROLLBACK").await;
+            Err(error)
+        }
+    }
+}
 
 /// `user.save()` for a full-row write: `User.save`'s assignments (H30) and
 /// then Django's `auto_now` timestamp.
@@ -483,9 +537,14 @@ fn cache_key(user_id: uuid::Uuid, email: &str) -> String {
     format!("magic_email_update_{user_id}_{email}")
 }
 
-/// `f"{cache_key}:verify_attempts"` (`base.py:175,219`).
+/// `f"{cache_key}:verify_attempts"` (`base.py:181,226`).
 fn attempts_key(cache_key: &str) -> String {
     format!("{cache_key}:verify_attempts")
+}
+
+/// `f"email_update_guesses:{new_email}"` (`base.py:240`).
+fn guesses_key(email: &str) -> String {
+    format!("email_update_guesses:{email}")
 }
 
 /// Python truthiness for `if not cached_data` (`base.py:224`).
@@ -544,10 +603,10 @@ fn json_token(cached: CachedValue) -> Result<Option<Vec<u8>>, ViewError> {
     }
 }
 
-/// `secrets.randbelow(900000) + 100000` (`base.py:170`): Python's
+/// `secrets.randbelow(90000000) + 10000000` (`base.py:175`): Python's
 /// `_randbelow` rejection sampling, so the distribution is the same.
 fn random_code() -> Result<String, ViewError> {
-    const RANGE: u32 = 900_000;
+    const RANGE: u32 = 90_000_000;
     let limit = u32::MAX - (u32::MAX % RANGE);
     let mut bytes = [0u8; 4];
     loop {
@@ -555,7 +614,7 @@ fn random_code() -> Result<String, ViewError> {
             .map_err(|error| ViewError::Unknown(format!("secrets.randbelow: {error}")))?;
         let value = u32::from_le_bytes(bytes);
         if value < limit {
-            return Ok((value % RANGE + 100_000).to_string());
+            return Ok((value % RANGE + 10_000_000).to_string());
         }
     }
 }
@@ -582,12 +641,12 @@ mod tests {
     }
 
     #[test]
-    fn codes_are_six_digits_in_the_python_range() {
+    fn codes_are_eight_digits_in_the_python_range() {
         for _ in 0..64 {
             let code = random_code().expect("the OS random source");
-            assert_eq!(code.len(), 6, "{code}");
-            let value: u32 = code.parse().expect("six digits");
-            assert!((100_000..1_000_000).contains(&value), "{value}");
+            assert_eq!(code.len(), 8, "{code}");
+            let value: u32 = code.parse().expect("eight digits");
+            assert!((10_000_000..100_000_000).contains(&value), "{value}");
         }
     }
 
@@ -600,5 +659,9 @@ mod tests {
             "magic_email_update_00000000-0000-0000-0000-000000000007_new@example.com"
         );
         assert_eq!(format!("{key}:verify_attempts"), attempts_key(&key));
+        assert_eq!(
+            guesses_key("new@example.com"),
+            "email_update_guesses:new@example.com"
+        );
     }
 }

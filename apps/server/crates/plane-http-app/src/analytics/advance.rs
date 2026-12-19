@@ -121,9 +121,9 @@ fn analytics_date_range(
             today - chrono::Duration::days(1),
             today - chrono::Duration::days(1),
         ),
-        "last_7_days" => (today - chrono::Duration::days(7), today),
-        "last_30_days" => (today - chrono::Duration::days(30), today),
-        "last_3_months" => (today - chrono::Duration::days(90), today),
+        "last_7_days" => (today - chrono::Duration::days(6), today),
+        "last_30_days" => (today - chrono::Duration::days(29), today),
+        "last_3_months" => (today - chrono::Duration::days(89), today),
         _ => return None,
     };
     Some((utc_start(start), utc_end(end)))
@@ -154,9 +154,9 @@ fn chart_period_range(
             today - chrono::Duration::days(1),
             today - chrono::Duration::days(1),
         )),
-        "last_7_days" => Some((today - chrono::Duration::days(7), today)),
-        "last_30_days" => Some((today - chrono::Duration::days(30), today)),
-        "last_3_months" => Some((today - chrono::Duration::days(90), today)),
+        "last_7_days" => Some((today - chrono::Duration::days(6), today)),
+        "last_30_days" => Some((today - chrono::Duration::days(29), today)),
+        "last_3_months" => Some((today - chrono::Duration::days(89), today)),
         _ => None,
     }
 }
@@ -166,7 +166,8 @@ fn chart_period_range(
 pub(crate) fn issue_base(slug: &str, member_id: Uuid, filters: &AnalyticsFilters) -> QueryBase {
     let mut base = QueryBase::issue_objects()
         .workspace_slug(slug)
-        .project_members(member_id, false);
+        .project_members(member_id, false)
+        .visible_project_member("projects", member_id);
     base.and(Frag::is_null("projects.archived_at"));
     base.and(Frag::is_null("projects.deleted_at"));
     if let Some(project_ids) = &filters.project_ids {
@@ -538,7 +539,7 @@ fn related_base(
         "=",
         Value::Text(slug.to_owned()),
     ));
-    base
+    base.visible_project_member("projects", member_id)
 }
 
 /// `Issue.objects.filter(**base_filters).filter(issue_intake__status__in=[...])`
@@ -602,6 +603,7 @@ pub(crate) async fn intake_count(
     }
     with_date_range(&mut base, "issues.created_at", filters, timezone);
     with_range(&mut base, "issues.created_at", filters);
+    let base = base.visible_project_member("projects", member_id);
     count(client, &base).await
 }
 
@@ -944,7 +946,7 @@ mod tests {
         assert_eq!(
             chart_period_range(Some("last_3_months"), now),
             Some((
-                chrono::NaiveDate::from_ymd_opt(2026, 8, 18).unwrap_or_default(),
+                chrono::NaiveDate::from_ymd_opt(2026, 8, 19).unwrap_or_default(),
                 chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap_or_default()
             ))
         );
@@ -967,17 +969,17 @@ mod tests {
 
         let (gte, lte) =
             analytics_date_range(Some("last_7_days"), now).expect("last_7_days is a range");
-        assert_eq!(gte.to_rfc3339(), "2026-11-10T00:00:00+00:00");
+        assert_eq!(gte.to_rfc3339(), "2026-11-11T00:00:00+00:00");
         assert_eq!(lte.to_rfc3339(), "2026-11-17T23:59:59.999999+00:00");
 
-        // The reported regression: a work item created `2026-08-18T23:21Z`
+        // The reported regression: a work item created `2026-08-19T23:21Z`
         // sits 39 minutes before the UTC start of `last_3_months` at
         // `2026-11-17`, so Django excludes it for every caller timezone.
         let (gte, lte) =
             analytics_date_range(Some("last_3_months"), now).expect("last_3_months is a range");
-        assert_eq!(gte.to_rfc3339(), "2026-08-19T00:00:00+00:00");
+        assert_eq!(gte.to_rfc3339(), "2026-08-20T00:00:00+00:00");
         assert_eq!(lte.to_rfc3339(), "2026-11-17T23:59:59.999999+00:00");
-        let created = chrono::DateTime::parse_from_rfc3339("2026-08-18T23:21:00Z")
+        let created = chrono::DateTime::parse_from_rfc3339("2026-08-19T23:21:00Z")
             .map(|value| value.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
         assert!(!(gte..=lte).contains(&created));

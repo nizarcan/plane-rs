@@ -86,6 +86,13 @@ pub fn user_id(ctx: &ViewCtx<'_>) -> Result<Uuid, ViewError> {
     ctx.user.id().ok_or(ViewError::Key)
 }
 
+/// `can_claim_invites_by_email` (`plane/authentication/utils/
+/// workspace_project_join.py:15-21`): only a verified email can claim
+/// invitations without the emailed token.
+pub fn can_claim_invites_by_email(ctx: &ViewCtx<'_>) -> bool {
+    ctx.user.user().is_some_and(|user| user.is_email_verified)
+}
+
 /// The email `request.user.email` the settings/invitation views filter on.
 pub fn user_email(ctx: &ViewCtx<'_>) -> Result<String, ViewError> {
     ctx.user

@@ -66,7 +66,7 @@ use crate::estimates::{queries, render, write_estimate_queries, write_queries};
 use crate::views::write_support::{self, Body, body_get};
 use crate::write::fields::{self, Raw};
 use crate::write::generated::estimate_point_serializer;
-use crate::write::{self, ChildError, ListError, Serializer, Value};
+use crate::write::{self, ChildError, ListError, Serializer};
 
 /// `@invalidate_cache(path="/api/workspaces/:slug/estimates/",
 /// url_params=True, user=False)` (`base.py:63`, `:108`, `:146`).
@@ -118,6 +118,24 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             .get("last_used")
             .cloned()
             .unwrap_or(Json::Bool(false));
+        // `estimate_type = estimate.get("type", "categories")` compared to
+        // `"points"` in `EstimatePointSerializer.validate` (`base.py:66-78`,
+        // `serializers/estimate.py:21-27`).
+        let is_points_type =
+            matches!(&type_raw, Json::Str(text) if text.as_str() == Some("points"));
+
+        // Validate the points first so a rejected request leaves no estimate
+        // behind (`plane/app/views/estimate/base.py:69-80`).
+        let points_value = data.json().and_then(|body| body.get("estimate_points"));
+        let validated_points = match write::list_of(points_value, |_index, item| async move {
+            validate_point(ctx, item, client, is_points_type).await
+        })
+        .await
+        {
+            Ok(points) => points,
+            Err(ListError::Validation(response)) => return Ok(response),
+            Err(ListError::Fatal(error)) => return Err(error),
+        };
 
         // `Estimate.objects.create(...)` → `ProjectBaseModel.save` first reads
         // `self.project.workspace` (`plane/db/models/project.py:237-239`). The
@@ -159,32 +177,9 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         };
         insert_estimate(client, &estimate).await?;
 
-        // `estimate_points = request.data.get("estimate_points", [])` (`:76`)
-        // followed by the `many=True` serializer (`:78-80`). The serializer's
-        // validated values are only the gate; the rows are built from the raw
-        // tree below, as Python does.
-        let points_value = data.json().and_then(|body| body.get("estimate_points"));
-        match write::list_of(points_value, |_index, item| async move {
-            validate_point(ctx, item, client).await
-        })
-        .await
-        {
-            Ok(_) => {}
-            Err(ListError::Validation(response)) => return Ok(response),
-            Err(ListError::Fatal(error)) => return Err(error),
-        }
-
-        let points = match body_get(data, "estimate_points")? {
-            Body::Missing | Body::Json(Json::Null) => &[][..],
-            Body::Json(Json::List(items)) => items.as_slice(),
-            Body::Json(_) | Body::Form(_) => {
-                // `list_of` accepted the same value, so this is unreachable.
-                return Err(ViewError::Unknown(
-                    "estimate_points changed shape between validation and insert".to_owned(),
-                ));
-            }
-        };
-        insert_points(client, points, &estimate, user_id).await?;
+        // `EstimatePoint.objects.bulk_create([...])` from
+        // `serializer.validated_data` (`base.py:82-98`).
+        insert_points(client, &validated_points, &estimate, user_id).await?;
 
         // `EstimateReadSerializer(estimate).data` (`:100-101`), whose `points`
         // is a reverse manager: the `bulk_create` result is ignored and the
@@ -199,6 +194,7 @@ async fn validate_point<'a>(
     ctx: &'a ViewCtx<'a>,
     item: &'a Json,
     client: &deadpool_postgres::Client,
+    is_points_type: bool,
 ) -> Result<write::Validated, ChildError> {
     let mut serializer = Serializer::from_value(ctx, item, false);
     if let Err(error) = estimate_point_serializer::validate(&mut serializer, client).await {
@@ -209,16 +205,23 @@ async fn validate_point<'a>(
     match serializer.finish() {
         Ok(values) => {
             // `EstimatePointSerializer.validate` (`plane/app/serializers/
-            // estimate.py:21-27`) runs only after every field passed.
+            // estimate.py:21-29`) runs only after every field passed. `if
+            // not data` is an empty `validated_data` (read-only/unknown keys
+            // only).
             if values.get("value").is_none() {
                 return Err(ChildError::non_field("Estimate points are required"));
             }
-            if let Some(Value::Text(value)) = values.get("value")
-                && value.chars().count() > 20
-            {
-                return Err(ChildError::non_field(
-                    "Value can't be more than 20 characters",
-                ));
+            if let Some(value) = values.text("value") {
+                if value.chars().count() > 20 {
+                    return Err(ChildError::non_field(
+                        "Value can't be more than 20 characters",
+                    ));
+                }
+                if is_points_type && !plane_core::estimate::is_numeric_estimate(value) {
+                    return Err(ChildError::non_field(
+                        plane_core::estimate::NON_NUMERIC_ESTIMATE_ERROR,
+                    ));
+                }
             }
             Ok(values)
         }
@@ -227,10 +230,11 @@ async fn validate_point<'a>(
 }
 
 /// `EstimatePoint.objects.bulk_create([...], batch_size=10,
-/// ignore_conflicts=True)` (`base.py:82-98`), from the raw body list.
+/// ignore_conflicts=True)` (`base.py:82-98`), from
+/// `serializer.validated_data`.
 async fn insert_points(
     client: &deadpool_postgres::Client,
-    points: &[Json],
+    points: &[write::Validated],
     estimate: &Estimate,
     user_id: Uuid,
 ) -> Result<(), ViewError> {
@@ -242,32 +246,17 @@ async fn insert_points(
     let mut keys: Vec<i32> = Vec::with_capacity(points.len());
     let mut descriptions: Vec<String> = Vec::with_capacity(points.len());
     let mut values: Vec<String> = Vec::with_capacity(points.len());
-    for item in points {
-        let Some(map) = item.as_dict() else {
-            return Err(ViewError::Unknown(
-                "AttributeError: an estimate_point is not an object".to_owned(),
-            ));
-        };
+    for point in points {
         // `estimate_point.get("key", 0)` / `.get("value", "")` /
-        // `.get("description", "")` (`:86-88`) with Django's field coercion in
-        // `IntegerField.get_prep_value` / `CharField.to_python`.
-        let key = match map.get("key") {
+        // `.get("description", "")` (`:86-88`) on a validated-data dict.
+        let key = match point.integer("key") {
             None => 0,
-            Some(value) => int_prep(value)?
-                .ok_or_else(|| ViewError::Unknown("integer field got NULL".to_owned()))?,
+            Some(value) => i32::try_from(value).map_err(|_| int_out_of_range())?,
         };
-        let value = match map.get("value") {
-            None => String::new(),
-            Some(value) => char_prep(value).ok_or(ViewError::Integrity)?,
-        };
-        let description = match map.get("description") {
-            None => String::new(),
-            Some(value) => char_prep(value).ok_or(ViewError::Integrity)?,
-        };
+        values.push(point.text("value").unwrap_or_default().to_owned());
+        descriptions.push(point.text("description").unwrap_or_default().to_owned());
         ids.push(Uuid::new_v4());
         keys.push(key);
-        descriptions.push(description);
-        values.push(value);
     }
 
     // `auto_now_add`/`auto_now` run in the insert compiler for `bulk_create`
@@ -397,7 +386,92 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             }
             Body::Json(_) => None,
         };
-        if let Some(map) = estimate_body {
+        // `if request.data.get("estimate"): estimate.name = …; estimate.type = …`
+        // (`:118-121`) mutates the in-memory instance; nothing is saved until
+        // after the numeric check (`:134-141`).
+        let estimate_map = estimate_body;
+        let effective_is_points = match estimate_map.and_then(|map| map.get("type")) {
+            Some(raw) => matches!(raw, Json::Str(text) if text.as_str() == Some("points")),
+            None => estimate.r#type == "points",
+        };
+
+        // `estimate_points_data = request.data.get("estimate_points", [])`
+        // (`:123`).
+        let points_data: &[Json] = match body_get(data, "estimate_points")? {
+            Body::Missing | Body::Json(Json::Null) => &[],
+            Body::Json(Json::List(items)) => items.as_slice(),
+            Body::Json(other) => {
+                // A non-empty dict/string passes the length check, then the
+                // comprehension calls `.get` on its keys/characters.
+                return Err(no_get(match other {
+                    Json::Dict(_) | Json::Str(_) => "str",
+                    value => json_type(value),
+                }));
+            }
+            Body::Form(_) => return Err(no_get("str")),
+        };
+
+        // Every point of the estimate, not just the ones in the payload: a
+        // points estimate must end up all numeric (`:125-130`).
+        let rows = client
+            .query(
+                queries::ESTIMATE_POINTS_BY_PROJECT.sql,
+                &[&estimate_id, &project_id, &slug],
+            )
+            .await
+            .map_err(ViewError::from)?;
+        let mut points = Vec::with_capacity(rows.len());
+        for row in &rows {
+            points.push(
+                plane_db::models::estimate::EstimatePoint::from_row(row, 0).map_err(|error| {
+                    ViewError::Unknown(format!("decoding the estimate point row: {error}"))
+                })?,
+            );
+        }
+
+        // `estimate_point_data = [point for point in estimate_points_data if
+        // point.get("id") == str(estimate_point.id)]` (`:132-133`): a non-object
+        // element is an AttributeError as soon as the loop runs, and the first
+        // matching element wins.
+        let mut payload_maps = Vec::with_capacity(points_data.len());
+        if !points.is_empty() {
+            for item in points_data {
+                let Some(map) = item.as_dict() else {
+                    return Err(no_get(json_type(item)));
+                };
+                payload_maps.push(map);
+            }
+        }
+        let mut matched: Vec<(usize, &plane_serde::pyjson::PyDict)> = Vec::new();
+        let mut effective_values: Vec<String> = points.iter().map(|p| p.value.clone()).collect();
+        if !payload_maps.is_empty() {
+            for (index, point) in points.iter().enumerate() {
+                let rendered = point.id.to_string();
+                let found = payload_maps.iter().find(|map| {
+                    matches!(map.get("id"), Some(Json::Str(text)) if text.as_str() == Some(rendered.as_str()))
+                });
+                if let Some(map) = found {
+                    matched.push((index, *map));
+                    if let Some(raw) = map.get("value") {
+                        effective_values[index] = fields::python_str(Raw::Json(raw));
+                    }
+                }
+            }
+        }
+
+        // Nothing is saved before this check (`:136-138`).
+        if effective_is_points
+            && !effective_values
+                .iter()
+                .all(|value| plane_core::estimate::is_numeric_estimate(value))
+        {
+            return Ok(write::error_body(
+                400,
+                plane_core::estimate::NON_NUMERIC_ESTIMATE_ERROR,
+            ));
+        }
+
+        if let Some(map) = estimate_map {
             if let Some(name) = map.get("name") {
                 estimate.name = char_prep(name).ok_or(ViewError::Integrity)?;
             }
@@ -419,78 +493,20 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             update_estimate(client, &estimate).await?;
         }
 
-        // `estimate_points_data = request.data.get("estimate_points", [])`
-        // (`:123`).
-        let points_data: &[Json] = match body_get(data, "estimate_points")? {
-            Body::Missing | Body::Json(Json::Null) => &[],
-            Body::Json(Json::List(items)) => items.as_slice(),
-            Body::Json(other) => {
-                // A non-empty dict/string passes the length check, then the
-                // comprehension calls `.get` on its keys/characters.
-                return Err(no_get(match other {
-                    Json::Dict(_) | Json::Str(_) => "str",
-                    value => json_type(value),
-                }));
-            }
-            Body::Form(_) => return Err(no_get("str")),
-        };
-
-        // `pk__in=[estimate_point.get("id") for …]` (`:125-130`): a non-object
-        // element is an AttributeError; each id goes through Django's
-        // `UUIDField.to_python`, whose `ValidationError` is the family 400.
-        let mut ids = Vec::with_capacity(points_data.len());
-        for item in points_data {
-            let Some(map) = item.as_dict() else {
-                return Err(no_get(json_type(item)));
-            };
-            ids.push(match map.get("id") {
-                None | Some(Json::Null) => None,
-                Some(value) => Some(django_uuid(value)?),
-            });
-        }
-        let wanted: std::collections::HashSet<Uuid> = ids.into_iter().flatten().collect();
-
-        let id_list: Vec<Uuid> = wanted.iter().copied().collect();
-        let rows = client
-            .query(
-                write_estimate_queries::ESTIMATE_POINTS_BY_IDS.sql,
-                &[&estimate_id, &project_id, &slug, &id_list],
-            )
-            .await
-            .map_err(ViewError::from)?;
-        let mut points = Vec::with_capacity(rows.len());
-        for row in &rows {
-            points.push(
-                plane_db::models::estimate::EstimatePoint::from_row(row, 0).map_err(|error| {
-                    ViewError::Unknown(format!("decoding the estimate point row: {error}"))
-                })?,
-            );
-        }
-
-        // `for estimate_point in estimate_points: …` (`:132-139`): the first
-        // data element whose raw `id` stringifies to the row's id wins.
-        let mut updates: Vec<(Uuid, Option<i32>, Option<String>)> = Vec::new();
-        for point in points {
-            if !wanted.contains(&point.id) {
-                continue;
-            }
-            let Some(map) = points_data
-                .iter()
-                .find(|item| raw_id_matches(item, point.id))
-                .and_then(Json::as_dict)
-            else {
-                continue;
-            };
-            // `bulk_update`'s `Value(attr, output_field=…)` runs the field's
-            // `get_prep_value` (so a bool is Python `str(True)` = "True" and a
-            // float is `repr(1.0)` = "1.0") and PostgreSQL then casts the CASE
-            // to the column type; `varchar(255)` truncates silently.
+        // `bulk_update`'s `Value(attr, output_field=…)` runs the field's
+        // `get_prep_value` (so a bool is Python `str(True)` = "True" and a
+        // float is `repr(1.0)` = "1.0") and PostgreSQL then casts the CASE
+        // to the column type; `varchar(255)` truncates silently.
+        let mut updates: Vec<(Uuid, Option<i32>, Option<String>)> =
+            Vec::with_capacity(matched.len());
+        for (index, map) in matched {
+            let point = &points[index];
             let key = match map.get("key") {
                 None => Some(point.key),
                 Some(value) => int_prep(value)?,
             };
             let value = match map.get("value") {
-                None => Some(point.value),
+                None => Some(point.value.clone()),
                 Some(value) => patch_value_prep(value),
             };
             updates.push((point.id, key, value));
@@ -656,41 +672,6 @@ async fn update_estimate(
 /// else is the family 500.
 fn integrity(error: tokio_postgres::Error) -> ViewError {
     write_support::integrity(error)
-}
-
-/// `str(request.user.id)` comparison of a body `id` (`base.py:135`): only a
-/// JSON string can equal Python's canonical UUID string.
-fn raw_id_matches(item: &Json, id: Uuid) -> bool {
-    let rendered = id.to_string();
-    match item.as_dict().and_then(|map| map.get("id")) {
-        Some(Json::Str(text)) => text.as_str() == Some(rendered.as_str()),
-        _ => false,
-    }
-}
-
-/// Django's `UUIDField.to_python` (`django/db/models/fields/__init__.py`) for
-/// one raw body value, used by 47 PATCH's `pk__in` list.
-///
-/// A string goes through `uuid.UUID(hex=…)`; an int (a bool included) through
-/// `uuid.UUID(int=…)`; anything else is the `AttributeError` Django rewrites
-/// into a `ValidationError`. `None` is left for `IN (NULL)` (matches nothing).
-fn django_uuid(value: &Json) -> Result<Uuid, ViewError> {
-    match value {
-        Json::Str(text) => {
-            Uuid::parse_str(text.as_str().unwrap_or_default()).map_err(|_| ViewError::Validation)
-        }
-        Json::Int(number) => {
-            let Some(number) = number.as_i64() else {
-                return Err(ViewError::Validation);
-            };
-            let Ok(number) = u128::try_from(number) else {
-                return Err(ViewError::Validation);
-            };
-            Ok(Uuid::from_u128(number))
-        }
-        Json::Bool(value) => Ok(Uuid::from_u128(u128::from(*value))),
-        _ => Err(ViewError::Validation),
-    }
 }
 
 /// `len(value)` for the 47 PATCH guard.

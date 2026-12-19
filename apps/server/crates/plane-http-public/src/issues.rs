@@ -82,14 +82,14 @@ use plane_http_app::write::{
 use plane_query::paginator::{OffsetWindow, ceil_div};
 use plane_query::sql::{Frag, Value};
 use plane_serializers::generated::api_issue::LabelSerializer;
-use plane_serializers::generated::api_user::UserLiteSerializer;
+use plane_serializers::v1::UserLiteSerializer;
 use plane_serializers::{
     DrfError, DrfSerialize, DrfUuid, DrfValue, DrfWriter, Expansion, FilterMode, RenderCtx,
 };
 use uuid::Uuid;
 
 use crate::common::page;
-use crate::common::render::RequestRender;
+use crate::common::render::{RequestRender, V1Context, user_lite_context};
 use crate::issues_queries as queries;
 
 /// `IssueSerializer.Meta`'s `_readable_fields` order (`issue.py:46-92`, checked
@@ -163,7 +163,7 @@ pub struct UserLiteOwned {
 }
 
 impl UserLiteOwned {
-    fn serializer(&self) -> UserLiteSerializer<'_> {
+    pub(crate) fn serializer(&self) -> UserLiteSerializer<'_> {
         UserLiteSerializer {
             id: self.id,
             first_name: &self.first_name,
@@ -173,6 +173,12 @@ impl UserLiteOwned {
             avatar_url: self.avatar_url.as_deref(),
             display_name: &self.display_name,
         }
+    }
+}
+
+impl DrfSerialize for UserLiteOwned {
+    fn drf_write(&self, w: &mut DrfWriter, ctx: &RenderCtx<'_>) -> Result<(), DrfError> {
+        self.serializer().drf_write(w, ctx)
     }
 }
 
@@ -1360,27 +1366,22 @@ fn expansion_values<'a>(bundle: &'a IssueBundle, requested: &[&'a str]) -> Vec<E
 }
 
 pub(crate) fn user_value(user: &UserLiteOwned) -> DrfValue<'_> {
-    DrfValue::Object(vec![
-        ("id", DrfValue::Uuid(user.id)),
-        ("first_name", DrfValue::Str(&user.first_name)),
-        ("last_name", DrfValue::Str(&user.last_name)),
-        (
-            "email",
-            user.email.as_deref().map_or(DrfValue::Null, DrfValue::Str),
-        ),
-        ("avatar", DrfValue::Str(&user.avatar)),
-        (
-            "avatar_url",
-            user.avatar_url
-                .as_deref()
-                .map_or(DrfValue::Null, DrfValue::Str),
-        ),
-        ("display_name", DrfValue::Str(&user.display_name)),
-    ])
+    DrfValue::nested(user)
+}
+
+/// The v1 user email-visibility context for a request
+/// (`plane/api/serializers/user.py:48-68`).
+async fn v1_context(ctx: &ViewCtx<'_>) -> Result<V1Context, ViewError> {
+    let client = client(ctx)?;
+    user_lite_context(ctx, client).await
 }
 
 /// Render `IssueSerializer(bundle, fields=…, expand=…)`.
-fn render_issue(ctx: &ViewCtx<'_>, bundle: &IssueBundle) -> Result<Vec<u8>, ViewError> {
+fn render_issue_with_context(
+    ctx: &ViewCtx<'_>,
+    bundle: &IssueBundle,
+    v1: V1Context,
+) -> Result<Vec<u8>, ViewError> {
     let prepared = RequestRender::from_ctx(ctx);
     let expand = ctx.expand().unwrap_or_default();
     let requested: Vec<&str> = expand
@@ -1390,21 +1391,33 @@ fn render_issue(ctx: &ViewCtx<'_>, bundle: &IssueBundle) -> Result<Vec<u8>, View
         .collect();
     let values = expansion_values(bundle, &requested);
     let expansions = plane_serializers::Expansions::new(&requested, &values);
-    let render_ctx = prepared.render_ctx().with_expansions(expansions);
+    let render_ctx = prepared
+        .render_ctx()
+        .with_expansions(expansions)
+        .with_v1(v1);
     plane_serializers::render(&bundle.serializer(), &render_ctx).map_err(ViewError::from)
 }
 
-pub(crate) fn render_issues(
+pub(crate) async fn render_issue(
+    ctx: &ViewCtx<'_>,
+    bundle: &IssueBundle,
+) -> Result<Vec<u8>, ViewError> {
+    let v1 = v1_context(ctx).await?;
+    render_issue_with_context(ctx, bundle, v1)
+}
+
+pub(crate) async fn render_issues(
     ctx: &ViewCtx<'_>,
     bundles: &[IssueBundle],
 ) -> Result<Vec<u8>, ViewError> {
+    let v1 = v1_context(ctx).await?;
     let mut body = Vec::with_capacity(bundles.len() * 512 + 2);
     body.push(b'[');
     for (index, bundle) in bundles.iter().enumerate() {
         if index != 0 {
             body.push(b',');
         }
-        body.extend(render_issue(ctx, bundle)?);
+        body.extend(render_issue_with_context(ctx, bundle, v1)?);
     }
     body.push(b']');
     Ok(body)
@@ -1482,7 +1495,7 @@ pub fn workspace_get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
         if guest_cannot_view(ctx, client, &slug, &bundle.issue).await? {
             return Ok(not_found_work_item());
         }
-        let body = render_issue(ctx, bundle)?;
+        let body = render_issue(ctx, bundle).await?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -1582,7 +1595,7 @@ pub fn list_get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, 
             if guest_cannot_view(ctx, client, &slug, &bundle.issue).await? {
                 return Err(ViewError::ObjectDoesNotExist);
             }
-            let body = render_issue(ctx, bundle)?;
+            let body = render_issue(ctx, bundle).await?;
             return Ok(ViewResponse::raw(200, APPLICATION_JSON, body));
         }
 
@@ -1674,7 +1687,7 @@ pub fn list_get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, 
             .ok_or_else(|| ViewError::Unknown("count returned no row".to_owned()))?;
         let total: i64 = total_row.try_get(0).map_err(ViewError::from)?;
 
-        let results = render_issues(ctx, &bundles)?;
+        let results = render_issues(ctx, &bundles).await?;
         Ok(ViewResponse::raw(
             200,
             APPLICATION_JSON,
@@ -1706,7 +1719,7 @@ pub fn detail_get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse
         if guest_cannot_view(ctx, client, &slug, &bundle.issue).await? {
             return Err(ViewError::ObjectDoesNotExist);
         }
-        let body = render_issue(ctx, bundle)?;
+        let body = render_issue(ctx, bundle).await?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -2237,6 +2250,58 @@ pub(crate) async fn load_issue_any(client: &Client, pk: Uuid) -> Result<Option<I
         .transpose()
 }
 
+/// `Issue.objects.exclude(state__group="triage").get(workspace__slug=…,
+/// project_id=…, pk=…)` (`issue.py:836-838`): the PATCH lookup. Triage work
+/// items are reviewed through the intake endpoints, so this PATCH cannot
+/// reach them.
+async fn load_issue_for_patch(
+    client: &Client,
+    slug: &str,
+    project_id: Uuid,
+    pk: Uuid,
+) -> Result<Option<Issue>, ViewError> {
+    let sql = format!(
+        "SELECT {} FROM issues \
+         INNER JOIN workspaces ON workspaces.id = issues.workspace_id \
+         WHERE issues.deleted_at IS NULL AND workspaces.slug = $1 \
+           AND issues.project_id = $2 AND issues.id = $3 \
+           AND NOT EXISTS (SELECT 1 FROM states \
+                           WHERE states.id = issues.state_id \
+                             AND states.\"group\" = 'triage' \
+                             AND states.\"group\" IS NOT NULL)",
+        issue_columns()
+    );
+    let row = client
+        .query_opt(&sql, &[&slug, &project_id, &pk])
+        .await
+        .map_err(ViewError::from)?;
+    row.map(|row| Issue::from_row(&row, 0).map_err(ViewError::from))
+        .transpose()
+}
+
+/// `Issue.objects.get(workspace__slug=…, project_id=…, pk=…)` (`issue.py:917`):
+/// the DELETE lookup, with the workspace/project scope of the URL.
+async fn load_issue_for_delete(
+    client: &Client,
+    slug: &str,
+    project_id: Uuid,
+    pk: Uuid,
+) -> Result<Option<Issue>, ViewError> {
+    let sql = format!(
+        "SELECT {} FROM issues \
+         INNER JOIN workspaces ON workspaces.id = issues.workspace_id \
+         WHERE issues.deleted_at IS NULL AND workspaces.slug = $1 \
+           AND issues.project_id = $2 AND issues.id = $3",
+        issue_columns()
+    );
+    let row = client
+        .query_opt(&sql, &[&slug, &project_id, &pk])
+        .await
+        .map_err(ViewError::from)?;
+    row.map(|row| Issue::from_row(&row, 0).map_err(ViewError::from))
+        .transpose()
+}
+
 /// The issue's serializer data after a write: [`load_issue_any`] plus the two
 /// through-row id lists (no `expand=` on the write responses).
 pub(crate) async fn bundle_after_write(
@@ -2499,7 +2564,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         }
 
         let bundle = bundle_after_write(client, issue.id).await?;
-        let body = render_issue(ctx, &bundle)?;
+        let body = render_issue(ctx, &bundle).await?;
 
         // `issue_activity.delay(...)` (`issue.py:579-589`).
         let requested = plane_http_app::write::request_data_value(ctx)?;
@@ -2556,12 +2621,9 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
-        let Some(mut issue) = load_issue_any(client, pk).await? else {
+        let Some(mut issue) = load_issue_for_patch(client, &slug, project_id, pk).await? else {
             return Err(ViewError::ObjectDoesNotExist);
         };
-        if issue.project_id != project_id {
-            return Err(ViewError::ObjectDoesNotExist);
-        }
         let workspace_id = issue.workspace_id;
 
         let before = bundle_after_write(client, pk).await?;
@@ -2615,7 +2677,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         .map_err(ViewError::from)?;
 
         let after = bundle_after_write(client, pk).await?;
-        let body = render_issue(ctx, &after)?;
+        let body = render_issue(ctx, &after).await?;
 
         let accepted = writable_data(ctx, true)?;
         let accepted_text = dumps(&accepted)?;
@@ -2660,12 +2722,9 @@ pub fn delete<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
-        let Some(mut issue) = load_issue_any(client, pk).await? else {
+        let Some(mut issue) = load_issue_for_delete(client, &slug, project_id, pk).await? else {
             return Err(ViewError::ObjectDoesNotExist);
         };
-        if issue.project_id != project_id {
-            return Err(ViewError::ObjectDoesNotExist);
-        }
 
         // `issue.created_by_id != request.user.id and not (role=20 …)`
         // (`issue.py:921-933`).
@@ -2691,6 +2750,13 @@ pub fn delete<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         }
 
         let current = current_instance(ctx, &bundle_after_write(client, pk).await?)?;
+
+        // A creator who is not a project admin only deletes their own
+        // sub-work items with it (`issue.py:920-925`).
+        if !admin {
+            plane_http_app::issues::detach_sub_issues_not_created_by(client, issue.id, user)
+                .await?;
+        }
 
         if issue.state_id.is_none() {
             issue.state_id = plane_db::hooks::issue::ensure_default_state(client, project_id)

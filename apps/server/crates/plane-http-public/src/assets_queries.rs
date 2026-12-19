@@ -192,9 +192,10 @@ plane_query! {
     /// values. The app surface's `write_a_queries::FILE_ASSET_SET_UPLOAD_STATE`
     /// is the two-column variant this route does not use.
     ///
-    /// Bind order: `$1` asset id, `$2` `is_uploaded`.
+    /// Bind order: `$1` asset id. The route always confirms the upload, so
+    /// the column is set to TRUE.
     FILE_ASSET_SET_IS_UPLOADED = "v1_assets_file_asset_set_is_uploaded",
-    "UPDATE file_assets SET is_uploaded = $2 WHERE id = $1",
+    "UPDATE file_assets SET is_uploaded = TRUE WHERE id = $1",
     []
 }
 

@@ -11,13 +11,12 @@
 //!
 //! ## Sanitisation
 //!
-//! `plane/utils/content_validator.py:209-239` calls `nh3.clean` with
+//! `plane/utils/content_validator.py:209-266` calls `nh3.clean` with
 //! `ALLOWED_TAGS` (ammonia's defaults plus four editor tags), the `ATTRIBUTES`
-//! map and `SAFE_PROTOCOLS`. nh3 0.2.18 is ammonia **4.0.0**
-//! (`nh3-0.2.18/Cargo.lock`), so this module builds the same
-//! `ammonia::Builder` and pins the crate to `=4.0.0`
-//! (`apps/server/Cargo.toml`). `tests` below compare against a corpus recorded
-//! from the real `nh3`.
+//! map, `SAFE_PROTOCOLS` and `ALLOWED_STYLE_PROPERTIES`. nh3 0.3.8 is ammonia
+//! **4.2.6**, so this module builds the same `ammonia::Builder` and pins the
+//! crate to `=4.2.6` (`apps/server/Cargo.toml`). `tests` below compare against
+//! a corpus recorded from the real `nh3`.
 
 use std::collections::HashSet;
 
@@ -114,6 +113,15 @@ const TAG_ATTRIBUTES: [(&str, &[&str]); 10] = [
 /// `SAFE_PROTOCOLS` (`content_validator.py:121`).
 const SAFE_PROTOCOLS: [&str; 4] = ["http", "https", "mailto", "tel"];
 
+/// `ALLOWED_STYLE_PROPERTIES` (`content_validator.py:164-166`).
+const ALLOWED_STYLE_PROPERTIES: [&str; 5] = [
+    "color",
+    "background-color",
+    "text-align",
+    "width",
+    "min-width",
+];
+
 /// `validate_html_content`'s success value: the sanitized HTML
 /// (`content_validator.py:228-239`).
 ///
@@ -127,7 +135,8 @@ pub fn sanitize(html: &str) -> String {
     builder
         .add_tags(CUSTOM_TAGS)
         .generic_attributes(GENERIC_ATTRIBUTES.into_iter().collect::<HashSet<_>>())
-        .url_schemes(SAFE_PROTOCOLS.into_iter().collect::<HashSet<_>>());
+        .url_schemes(SAFE_PROTOCOLS.into_iter().collect::<HashSet<_>>())
+        .filter_style_properties(ALLOWED_STYLE_PROPERTIES.into_iter().collect::<HashSet<_>>());
     builder.tag_attributes(
         TAG_ATTRIBUTES
             .into_iter()
@@ -168,6 +177,10 @@ mod tests {
                 "<mention-component id=\"1\" entity_name=\"user\"></mention-component>",
             ),
             ("<p style='color:red'>x</p>", "<p style=\"color:red\">x</p>"),
+            (
+                "<p style='color: red; position: fixed; width: 10px'>x</p>",
+                "<p style=\"color:red;width:10px\">x</p>",
+            ),
             (
                 "<pre language='js'><code>a</code></pre>",
                 "<pre language=\"js\"><code>a</code></pre>",

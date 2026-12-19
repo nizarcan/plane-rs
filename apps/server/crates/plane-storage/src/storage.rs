@@ -193,7 +193,7 @@ impl Storage {
     /// `HEAD` has no body, so botocore's `Error.Code` is the status code as a
     /// string; [`StorageError::s3_code`] carries that.
     pub async fn head_bucket(&self) -> Result<(), StorageError> {
-        let endpoint = self.endpoint(None)?;
+        let endpoint = self.server_endpoint(None)?;
         let bucket = self.bucket()?;
         let response = self
             .send(
@@ -219,7 +219,7 @@ impl Storage {
     /// boto3 sends a `LocationConstraint` body for every region but
     /// `us-east-1`; MinIO in the dev stack and in CI runs `us-east-1`.
     pub async fn create_bucket(&self) -> Result<(), StorageError> {
-        let endpoint = self.endpoint(None)?;
+        let endpoint = self.server_endpoint(None)?;
         let bucket = self.bucket()?;
         let body = if self.region == "us-east-1" {
             Vec::new()
@@ -269,23 +269,46 @@ impl Storage {
         }
     }
 
-    fn endpoint(&self, request: Option<RequestInfo<'_>>) -> Result<Endpoint, StorageError> {
+    /// The endpoint `S3Storage.request_endpoint` derives when MinIO is on:
+    /// the browser-visible host, honouring `MINIO_ENDPOINT_SSL`.
+    fn request_endpoint(&self, request: RequestInfo<'_>) -> String {
+        let protocol = if self.settings.minio_endpoint_ssl {
+            "https"
+        } else {
+            request.scheme
+        };
+        format!("{protocol}://{}", request.host)
+    }
+
+    /// The endpoint the **presign** clients use (`presign_client` in
+    /// `storage.py:42-66`): with MinIO and a request, the request host;
+    /// otherwise the configured endpoint.
+    fn presign_endpoint(&self, request: Option<RequestInfo<'_>>) -> Result<Endpoint, StorageError> {
         let endpoint_url = if self.settings.use_minio_storage {
             match request {
-                Some(request) => {
-                    // `storage.py:42-54`: the request host wins and
-                    // `AWS_S3_ENDPOINT_URL` is ignored.
-                    let protocol = if self.settings.minio_endpoint_ssl {
-                        "https"
-                    } else {
-                        request.scheme
-                    };
-                    Some(format!("{protocol}://{}", request.host))
-                }
+                Some(request) => Some(self.request_endpoint(request)),
                 None => self.settings.endpoint_url.clone(),
             }
         } else {
             self.settings.endpoint_url.clone()
+        };
+        match endpoint_url {
+            Some(url) => Endpoint::parse(&url),
+            None => Ok(Endpoint::Aws),
+        }
+    }
+
+    /// The endpoint the **server-side** S3 client uses (`s3_client` in
+    /// `storage.py:42-66`): the configured endpoint, else with MinIO the
+    /// request host as a compatibility fallback. Never a foreign request host
+    /// when an endpoint is configured.
+    fn server_endpoint(&self, request: Option<RequestInfo<'_>>) -> Result<Endpoint, StorageError> {
+        let endpoint_url = if let Some(url) = self.settings.endpoint_url.clone() {
+            Some(url)
+        } else if self.settings.use_minio_storage {
+            request.map(|request| self.request_endpoint(request))
+        } else {
+            None
         };
         match endpoint_url {
             Some(url) => Endpoint::parse(&url),
@@ -327,14 +350,18 @@ impl Storage {
 
     /// `export_task.py:50-106` upload endpoint and signing region.
     fn export_upload_endpoint(&self) -> Result<(Endpoint, String), StorageError> {
-        if self.settings.use_minio_settings || self.settings.aws_s3_endpoint_url.is_some() {
-            // Both branches pass `endpoint_url` and no `region_name`, so
+        if self.settings.use_minio_settings {
+            // The MinIO branch passes `endpoint_url` and no `region_name`, so
             // boto3 signs with us-east-1.
             let endpoint = match &self.settings.aws_s3_endpoint_url {
                 Some(url) => Endpoint::parse(url)?,
                 None => Endpoint::Aws,
             };
             Ok((endpoint, "us-east-1".to_string()))
+        } else if let Some(url) = &self.settings.aws_s3_endpoint_url {
+            // `region_name = settings.AWS_REGION or None`: botocore resolves the
+            // session region when unset (AWS_DEFAULT_REGION, else us-east-1).
+            Ok((Endpoint::parse(url)?, self.region.clone()))
         } else {
             // `region_name=settings.AWS_REGION`, whose default is "" and makes
             // boto3 raise `ValueError: Invalid endpoint: https://s3..amazonaws.com`.
@@ -391,13 +418,7 @@ impl Storage {
             name: "content-type".to_string(),
             value: "application/zip".to_string(),
         };
-        let mut headers = vec![mime];
-        if self.settings.use_minio_settings {
-            headers.push(Header {
-                name: "x-amz-acl".to_string(),
-                value: "public-read".to_string(),
-            });
-        }
+        let headers = vec![mime];
         self.send(
             endpoint,
             &region,
@@ -526,7 +547,7 @@ impl StorageRequest<'_> {
             base64::engine::general_purpose::STANDARD.encode(policy.document.as_bytes());
         let signature = credentials.sign_policy(&date, &self.storage.region, &policy_base64);
 
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.presign_endpoint(self.request)?;
         let parts = endpoint.bucket_url(bucket, &self.storage.region)?;
         let mut fields = policy.fields;
         fields.push(("policy".to_string(), Some(policy_base64)));
@@ -581,7 +602,7 @@ impl StorageRequest<'_> {
             percent::encode_component(&content_disposition),
         ));
 
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.presign_endpoint(self.request)?;
         let parts = endpoint.object_url(bucket, input.key, &self.storage.region)?;
         let host = endpoint::host_header(&parts.scheme, &parts.authority)?;
         Ok(sign::presign_query(sign::QueryPresign {
@@ -604,7 +625,7 @@ impl StorageRequest<'_> {
     /// `None` without a log; any other S3 error is logged and returns `None`
     /// too, exactly like the Python method.
     pub async fn head_object(&self, key: &str) -> Result<Option<ObjectMetadata>, StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let response = self
             .storage
@@ -638,7 +659,7 @@ impl StorageRequest<'_> {
         source_key: &str,
         destination_key: &str,
     ) -> Result<Option<()>, StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         // botocore serialises `CopySource={"Bucket", "Key"}` as `bucket/key`
         // (no leading slash) with the key quoted with safe="/~".
@@ -671,7 +692,7 @@ impl StorageRequest<'_> {
 
     /// `S3Storage.delete_files` (`storage.py:208-218`) — `DeleteObjects`.
     pub async fn delete_objects(&self, keys: &[&str]) -> Result<bool, StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let mut body = String::from("<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">");
         for key in keys {
@@ -708,7 +729,7 @@ impl StorageRequest<'_> {
     /// an error. Any real error propagates, as the uncaught `ClientError` does
     /// in the Celery task.
     pub async fn delete_object(&self, key: &str) -> Result<(), StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let response = self
             .storage
@@ -738,7 +759,7 @@ impl StorageRequest<'_> {
         body: &[u8],
         content_type: Option<&str>,
     ) -> Result<bool, StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let mut headers = Vec::new();
         if let Some(content_type) = content_type {
@@ -775,7 +796,7 @@ impl StorageRequest<'_> {
         content_type: Option<&str>,
         acl: Option<&str>,
     ) -> Result<(), StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let mut headers = Vec::new();
         if let Some(content_type) = content_type {
@@ -808,7 +829,7 @@ impl StorageRequest<'_> {
 
     /// `client.get_object` (`update_bucket.py:54` and the workspace seed).
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, StorageError> {
-        let endpoint = self.storage.endpoint(self.request)?;
+        let endpoint = self.storage.server_endpoint(self.request)?;
         let bucket = self.storage.bucket()?;
         let response = self
             .storage

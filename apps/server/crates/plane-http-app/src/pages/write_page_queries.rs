@@ -76,11 +76,11 @@ plane_query! {
      (created_at, updated_at, created_by_id, updated_by_id, deleted_at, id, \
       workspace_id, name, description_json, description_binary, \
       description_html, description_stripped, owned_by_id, access, color, \
-      parent_id, archived_at, is_locked, view_props, logo_props, is_global, \
+      archived_at, is_locked, view_props, logo_props, is_global, \
       moved_to_page, moved_to_project, sort_order, external_id, \
       external_source) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-       $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
+       $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)",
     []
 }
 
@@ -122,7 +122,7 @@ plane_query! {
      p.description_html AS description_html, \
      p.description_stripped AS description_stripped, \
      p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
-     p.parent_id AS parent_id, p.archived_at AS archived_at, \
+     p.archived_at AS archived_at, \
      p.is_locked AS is_locked, p.view_props AS view_props, \
      p.logo_props AS logo_props, p.is_global AS is_global, \
      p.moved_to_page AS moved_to_page, \
@@ -152,7 +152,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("archived_at", Date),
         ("is_locked", Bool),
         ("view_props", Jsonb),
@@ -186,11 +185,11 @@ plane_query! {
       updated_by_id = $4, deleted_at = $5, workspace_id = $6, name = $7, \
       description_json = $8, description_binary = $9, description_html = $10, \
       description_stripped = $11, owned_by_id = $12, access = $13, \
-      color = $14, parent_id = $15, archived_at = $16, is_locked = $17, \
-      view_props = $18, logo_props = $19, is_global = $20, \
-      moved_to_page = $21, moved_to_project = $22, sort_order = $23, \
-      external_id = $24, external_source = $25 \
-     WHERE id = $26",
+      color = $14, archived_at = $15, is_locked = $16, \
+      view_props = $17, logo_props = $18, is_global = $19, \
+      moved_to_page = $20, moved_to_project = $21, sort_order = $22, \
+      external_id = $23, external_source = $24 \
+     WHERE id = $25",
     []
 }
 
@@ -211,27 +210,6 @@ plane_query! {
     "UPDATE pages SET description_stripped = $1, deleted_at = $2, \
       updated_at = $3, updated_by_id = $4 \
      WHERE id = $5",
-    []
-}
-
-plane_query! {
-    /// `Page.objects.filter(parent_id=page_id, projects__id=project_id,
-    /// workspace__slug=slug, project_pages__deleted_at__isnull=True)
-    /// .update(parent=None)` (`base.py:392-397`).
-    ///
-    /// Django cannot join in an `UPDATE`, so it emits the pk subquery shown
-    /// here (compiled from the real queryset); the tables below are its alias
-    /// numbering. The default manager's `pages.deleted_at IS NULL` applies to
-    /// the outer model.
-    ///
-    /// Bind order: `$1` page id, `$2` project id, `$3` workspace slug.
-    PAGE_CHILDREN_DETACH = "pages_write_children_detach",
-    "UPDATE pages SET parent_id = NULL WHERE pages.id IN (\
-       SELECT U0.id FROM pages U0 \
-       INNER JOIN project_pages U2 ON U0.id = U2.page_id \
-       INNER JOIN workspaces U4 ON U0.workspace_id = U4.id \
-       WHERE U0.deleted_at IS NULL AND U0.parent_id = $1 \
-       AND U2.deleted_at IS NULL AND U2.project_id = $2 AND U4.slug = $3)",
     []
 }
 
@@ -287,48 +265,16 @@ plane_query! {
 }
 
 plane_query! {
-    /// `unarchive_archive_page_and_descendants(page_id, archived_at)`
-    /// (`base.py:61-75`), verbatim: a recursive CTE that ignores
-    /// `pages.deleted_at`, sets `archived_at` for the page and every
-    /// descendant and does not touch `updated_at` or any audit column.
-    /// `archive` passes `datetime.now()`; `unarchive` passes `None`, which is
-    /// the same statement with a NULL parameter.
+    /// `Page.objects.filter(pk=page_id).update(archived_at=…)`
+    /// (`plane/app/views/page/base.py:315`, `:339`): one page, the default
+    /// manager's `deleted_at IS NULL`, no `updated_at` or audit bump and no
+    /// recursive descendant update. `archive` passes `datetime.now()`;
+    /// `unarchive` passes `None`.
     ///
     /// Bind order: `$1` page id, `$2` archived_at (a `date`; Django's naive
     /// local `datetime.now()` is narrowed by `DateField.to_python`).
-    PAGE_ARCHIVE_CTE = "pages_write_archive_cte",
-    "WITH RECURSIVE descendants AS ( \
-         SELECT id FROM pages WHERE id = $1 \
-         UNION ALL \
-         SELECT pages.id FROM pages, descendants \
-         WHERE pages.parent_id = descendants.id \
-     ) \
-     UPDATE pages SET archived_at = $2 WHERE id IN (SELECT id FROM descendants)",
-    []
-}
-
-plane_query! {
-    /// `page.parent.archived_at` in `unarchive` (`base.py:355`). The forward FK
-    /// descriptor reads through `_base_manager`, i.e. with **no**
-    /// `deleted_at IS NULL` predicate, so a soft-deleted parent is still
-    /// visible here.
-    ///
-    /// Bind order: `$1` parent page id.
-    PAGE_PARENT_ARCHIVED = "pages_write_parent_archived",
-    "SELECT p.archived_at AS archived_at FROM pages p \
-     WHERE p.id = $1 LIMIT 21",
-    [("archived_at", Date)]
-}
-
-plane_query! {
-    /// `page.parent = None; page.save(update_fields=["parent"])`
-    /// (`base.py:356-357`). `update_fields` narrows the save to exactly that
-    /// column (`django/db/models/base.py:1102-1107`), so no `updated_at`, no
-    /// `updated_by_id` and no H26 write; the statement keys on the pk only.
-    ///
-    /// Bind order: `$1` page id.
-    PAGE_PARENT_DETACH = "pages_write_parent_detach",
-    "UPDATE pages SET parent_id = NULL WHERE id = $1",
+    PAGE_ARCHIVE_UPDATE = "pages_write_archive_update",
+    "UPDATE pages SET archived_at = $2 WHERE id = $1 AND deleted_at IS NULL",
     []
 }
 
@@ -368,13 +314,10 @@ pub static ALL_QUERIES: &[&Query] = &[
     &PAGE_ROW_BY_PROJECT,
     &PAGE_UPDATE,
     &PAGE_SOFT_DELETE,
-    &PAGE_CHILDREN_DETACH,
     &PAGE_LABEL_SOFT_DELETE,
     &PAGE_FAVORITE_SOFT_DELETE,
     &PAGE_RECENT_VISIT_HARD_DELETE,
-    &PAGE_ARCHIVE_CTE,
-    &PAGE_PARENT_ARCHIVED,
-    &PAGE_PARENT_DETACH,
+    &PAGE_ARCHIVE_UPDATE,
     &PAGE_MEMBER_ROLE_LTE15,
     &PAGE_PROJECT_ADMIN_EXISTS,
 ];
@@ -396,8 +339,7 @@ mod tests {
     }
 
     /// The lookup's select list is `Page::COLUMNS` under the alias `p`, with
-    /// each column's `AS` alias; if the generated model gains a column this
-    /// fails instead of silently decoding a different column.
+    /// each column's `AS` alias.
     #[test]
     fn the_row_lookup_selects_the_model_columns() {
         let expected: Vec<String> = Page::COLUMNS

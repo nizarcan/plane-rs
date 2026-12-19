@@ -29,7 +29,10 @@
 //! `issue` is the only event `get_model_data` prefetches for: `label_issue`
 //! (ordered `-created_at`) and `issue_assignee` (same), both expanded into
 //! `LabelLiteSerializer` / `UserLiteSerializer` objects because the call passes
-//! `context={"expand": ["labels", "assignees"]}`.
+//! `context={"expand": ["labels", "assignees"], "include_email": True}`. Every
+//! serializer context also carries `"include_email": True`
+//! (`webhook_task.py:168-173`), so webhook user objects keep `email` even
+//! though the API serializers otherwise fail closed without a request.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use deadpool_postgres::Client;

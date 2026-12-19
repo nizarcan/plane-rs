@@ -44,29 +44,23 @@ pub struct GithubProvider {
 }
 
 impl GithubProvider {
-    /// `GitHubOAuthProvider.__init__` (`github.py:34-80`).
+    /// `GitHubOAuthProvider.__init__` (`github.py:34-80`), including the
+    /// `IS_GITHUB_ENABLED == "1"` gate (`:49-54`).
     ///
     /// # Errors
     ///
-    /// [`AuthFlowError`] holding `GITHUB_NOT_CONFIGURED` when either half of
-    /// the credential is missing (`:49-54`).
+    /// [`AuthFlowError`] holding `GITHUB_NOT_CONFIGURED` when the provider is
+    /// disabled or either half of the credential is missing (`:49-54`).
     pub fn new(
         ctx: &RequestContext,
         config: &GithubConfiguration,
         state: Option<&str>,
     ) -> Result<Self, AuthFlowError> {
-        let (Some(client_id), Some(client_secret)) = (
-            config
-                .client_id
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config
-                .client_secret
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-        ) else {
+        if !config.configured() {
             return Err(AuthFlowError::new(AuthErrorCode::GithubNotConfigured));
-        };
+        }
+        let client_id = config.client_id.as_deref().unwrap_or_default();
+        let client_secret = config.client_secret.as_deref().unwrap_or_default();
         let organization_id = config
             .organization_id
             .clone()

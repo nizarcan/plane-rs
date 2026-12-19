@@ -323,7 +323,7 @@ pub(crate) async fn build_graph_plot(
 
     let tail = if y_axis == "estimate" {
         sql::require_estimate_points(&mut base);
-        projection.push_raw(", SUM((estimate_points.value)::double precision) AS estimate");
+        projection.push_raw(", SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) AS estimate");
         if segment.is_some() {
             " GROUP BY 1, 2 ORDER BY 1 ASC"
         } else {

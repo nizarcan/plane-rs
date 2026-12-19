@@ -84,6 +84,31 @@ pub async fn asset_delete(
     Ok(())
 }
 
+/// `WorkspaceFileAssetEndpoint.asset_delete` (`v2.py:381-391`): the previous
+/// workspace logo / project cover is soft-deleted only when the id still names
+/// an asset of that workspace and entity type (`write_queries::
+/// FILE_ASSET_SOFT_DELETE_FOR_ENTITY`). A missing or out-of-scope row is a
+/// no-op, exactly like `.first()` returning `None`.
+///
+/// # Errors
+///
+/// A database failure.
+pub async fn asset_delete_for_entity(
+    client: &Client,
+    asset_id: Uuid,
+    workspace_id: Uuid,
+    entity_type: &str,
+    deleted_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ViewError> {
+    client
+        .execute(
+            write_queries::FILE_ASSET_SOFT_DELETE_FOR_ENTITY.sql,
+            &[&asset_id, &deleted_at, &workspace_id, &entity_type],
+        )
+        .await?;
+    Ok(())
+}
+
 /// `Response({"error": "You don't have the required permissions."},
 /// status=403)` (`v2.py:421-424`, `:447-450`, `:452-455`, `:574-577`,
 /// `:687-691`, `:707-711`, `:791-795`).
@@ -184,6 +209,22 @@ pub fn workspace_logo_needs_admin() -> Result<ViewResponse, ViewError> {
             "error",
             "Only workspace admins can upload a workspace logo.",
         ),
+    )
+}
+
+/// `Response({"error": "Invalid entity identifier.", "status": False},
+/// status=400)` (`v2.py:511-515`, `:770-774`).
+///
+/// # Errors
+///
+/// A render failure.
+#[allow(dead_code, reason = "the workspace and project upload routes call it")]
+pub fn invalid_entity_identifier() -> Result<ViewResponse, ViewError> {
+    support::json_object(
+        400,
+        &Object::new()
+            .field("error", "Invalid entity identifier.")
+            .field("status", false),
     )
 }
 
@@ -330,6 +371,13 @@ mod tests {
             (
                 403,
                 r#"{"error":"Only workspace admins can upload a workspace logo."}"#.to_owned()
+            )
+        );
+        assert_eq!(
+            body(invalid_entity_identifier()),
+            (
+                400,
+                r#"{"error":"Invalid entity identifier.","status":false}"#.to_owned()
             )
         );
         assert_eq!(

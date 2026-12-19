@@ -122,6 +122,7 @@ pub fn rate_string<'a>(
         // `DEFAULT_THROTTLE_RATES` (`common.py:142-145`).
         "anon" => Some(settings.anon_rate),
         "asset_id" => Some(settings.asset_rate),
+        "asset_user" => Some(settings.asset_user_rate),
         // Hard-coded on the class (`rate_limit.py:101`).
         "email_verification" => Some(settings.email_verification_rate),
         // `get_rate()` would look these up in `DEFAULT_THROTTLE_RATES`, which
@@ -288,9 +289,14 @@ mod tests {
             num_proxies: None,
             anon_rate: "30/minute",
             asset_rate: "5/minute",
+            asset_user_rate: "60/minute",
             email_verification_rate: "3/hour",
         };
         assert_eq!(rate_string("anon", None, &settings).ok(), Some("30/minute"));
+        assert_eq!(
+            rate_string("asset_user", None, &settings).ok(),
+            Some("60/minute")
+        );
         assert_eq!(
             rate_string("authentication", Some("10/minute"), &settings).ok(),
             Some("10/minute")

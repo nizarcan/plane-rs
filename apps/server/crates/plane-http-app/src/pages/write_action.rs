@@ -84,7 +84,6 @@ pub(crate) struct PageWrite {
     /// the family 400 — `IntegerField.get_prep_value(None)` returns `None`).
     pub(crate) access: Option<i16>,
     pub(crate) color: String,
-    pub(crate) parent_id: Option<Uuid>,
     pub(crate) archived_at: Option<NaiveDate>,
     pub(crate) is_locked: bool,
     pub(crate) view_props: JsonText,
@@ -115,17 +114,16 @@ impl PageWrite {
             owned_by_id: row.try_get(12).map_err(ViewError::from)?,
             access: row.try_get(13).map_err(ViewError::from)?,
             color: row.try_get(14).map_err(ViewError::from)?,
-            parent_id: row.try_get(15).map_err(ViewError::from)?,
-            archived_at: row.try_get(16).map_err(ViewError::from)?,
-            is_locked: row.try_get(17).map_err(ViewError::from)?,
-            view_props: row.try_get(18).map_err(ViewError::from)?,
-            logo_props: row.try_get(19).map_err(ViewError::from)?,
-            is_global: row.try_get(20).map_err(ViewError::from)?,
-            moved_to_page: row.try_get(21).map_err(ViewError::from)?,
-            moved_to_project: row.try_get(22).map_err(ViewError::from)?,
-            sort_order: row.try_get(23).map_err(ViewError::from)?,
-            external_id: row.try_get(24).map_err(ViewError::from)?,
-            external_source: row.try_get(25).map_err(ViewError::from)?,
+            archived_at: row.try_get(15).map_err(ViewError::from)?,
+            is_locked: row.try_get(16).map_err(ViewError::from)?,
+            view_props: row.try_get(17).map_err(ViewError::from)?,
+            logo_props: row.try_get(18).map_err(ViewError::from)?,
+            is_global: row.try_get(19).map_err(ViewError::from)?,
+            moved_to_page: row.try_get(20).map_err(ViewError::from)?,
+            moved_to_project: row.try_get(21).map_err(ViewError::from)?,
+            sort_order: row.try_get(22).map_err(ViewError::from)?,
+            external_id: row.try_get(23).map_err(ViewError::from)?,
+            external_source: row.try_get(24).map_err(ViewError::from)?,
         })
     }
 
@@ -163,7 +161,6 @@ impl PageWrite {
                     &self.owned_by_id,
                     &self.access,
                     &self.color,
-                    &self.parent_id,
                     &self.archived_at,
                     &self.is_locked,
                     &self.view_props,
@@ -259,17 +256,42 @@ fn params(ctx: &ViewCtx<'_>) -> Result<Params, ViewError> {
     })
 }
 
-/// `PageViewSet.lock` (`base.py:241-250`): `is_locked = True`, full save, 204.
+/// `PageViewSet.lock` (`base.py:241-262`): the owner or a project admin only
+/// (a project member with `role > 15` is the admin), then `is_locked = True`,
+/// full save, 204.
 pub fn lock<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
         let client = client(ctx)?;
         let params = params(ctx)?;
         let mut page =
             load_action_page(client, &params.slug, params.project_id, params.page_id).await?;
+        // `only the owner or an admin can lock the page, as for archive`
+        // (`base.py:251-260`): ProjectMember role <= 15 (member or guest) is
+        // refused unless they own the page.
+        if page.owned_by_id != params.user_id && member_role_lte15(client, &params).await? {
+            return Ok(write::error_body(
+                400,
+                "Only the owner or admin can lock the page",
+            ));
+        }
         page.is_locked = true;
         page.save(client, params.user_id).await?;
         Ok(ViewResponse::empty(204))
     })
+}
+
+/// `ProjectMember.objects.filter(project_id=project_id, member=request.user,
+/// is_active=True, role__lte=15).exists()` (`page/base.py:252-257`).
+async fn member_role_lte15(client: &Client, params: &Params) -> Result<bool, ViewError> {
+    let statement = client
+        .prepare_cached(crate::pages::write_page_queries::PAGE_MEMBER_ROLE_LTE15.sql)
+        .await
+        .map_err(ViewError::from)?;
+    Ok(client
+        .query_opt(&statement, &[&params.project_id, &params.user_id])
+        .await
+        .map_err(ViewError::from)?
+        .is_some())
 }
 
 /// `PageViewSet.unlock` (`base.py:252-262`): `is_locked = False`, full save, 204.

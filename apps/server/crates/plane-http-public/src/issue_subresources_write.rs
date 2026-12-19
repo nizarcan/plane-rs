@@ -54,6 +54,7 @@ use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_http_app::generated::attachment_mime_types::ATTACHMENT_MIME_TYPES;
+use plane_http_app::write::description::{self, HtmlValidation};
 use plane_http_app::write::{CharOptions, Detail, Serializer};
 use plane_jobs::celery::args::TaskArg;
 use plane_jobs::celery::tasks::{self, IssueActivityCall};
@@ -141,6 +142,52 @@ fn error_body(status: u16, message: &str) -> ViewResponse {
         APPLICATION_JSON,
         Json::object(vec![("error", Json::string(message))]).to_drf(),
     )
+}
+
+/// `IssueCommentCreateSerializer.validate`'s `comment_html` branch:
+/// `validate_html_content` sanitizes a truthy value and returns the generic
+/// error when it exceeds the limit (`plane/api/serializers/issue.py:756-764`).
+/// DRF wraps the dict's string value in a one-element list
+/// (`{"comment_html": ["HTML content is not valid"]}`).
+fn sanitize_comment_html(value: Option<&str>) -> Result<Option<String>, ViewResponse> {
+    match value {
+        Some(html) if !html.is_empty() => match description::validate_html_content(html) {
+            HtmlValidation::Unchanged => Ok(Some(html.to_owned())),
+            HtmlValidation::Sanitized(clean) => Ok(Some(clean)),
+            HtmlValidation::Invalid => Err(plane_http_app::write::field_string_error(
+                "comment_html",
+                "HTML content is not valid",
+            )),
+        },
+        Some(html) => Ok(Some(html.to_owned())),
+        None => Ok(None),
+    }
+}
+
+/// `with_saved_comment_html(data, comment)` (`plane/api/views/issue.py:222-227`):
+/// the request data with `comment_html` replaced by the sanitized value saved.
+fn request_data_with_saved_comment_html(
+    ctx: &ViewCtx<'_>,
+    saved_html: &str,
+) -> Result<plane_serde::pyjson::Value, ViewError> {
+    use plane_serde::pyjson::{PyStr, Value as PValue};
+    let mut value = plane_http_app::write::request_data_value(ctx)?;
+    if let PValue::Dict(map) = &mut value
+        && map.contains_key("comment_html")
+    {
+        map.insert(
+            PyStr::new("comment_html"),
+            PValue::Str(PyStr::new(saved_html)),
+        );
+    }
+    Ok(value)
+}
+
+/// `json.dumps(value, cls=DjangoJSONEncoder)`.
+fn django_json(value: &plane_serde::pyjson::Value) -> Result<String, ViewError> {
+    let bytes = plane_serde::to_vec(plane_serde::Dialect::Django, value)
+        .map_err(|error| ViewError::Unknown(error.to_string()))?;
+    String::from_utf8(bytes).map_err(|error| ViewError::Unknown(error.to_string()))
 }
 
 /// `Response(serializer.data)` — the DRF rendering with no `fields=`/`expand=`
@@ -234,18 +281,15 @@ async fn is_project_admin(
     Ok(role == 20 || workspace_admin)
 }
 
-/// `user_has_issue_permission(…, allowed_roles=[ADMIN, MEMBER, GUEST],
-/// allow_creator=…)` (`issue.py:168-180`).
+/// `user_has_issue_permission(…, allowed_roles=[ADMIN, MEMBER, GUEST])`
+/// (`issue.py:168-177`): an active project member with one of the allowed
+/// roles. There is no creator shortcut: a creator removed from the project
+/// loses access.
 async fn issue_permission(
     client: &deadpool_postgres::Client,
     project_id: Uuid,
-    issue_creator: Option<Uuid>,
     user: Uuid,
-    allow_creator: bool,
 ) -> Result<bool, ViewError> {
-    if allow_creator && issue_creator == Some(user) {
-        return Ok(true);
-    }
     let statement = queries::PROJECT_MEMBER_ROLE_ALLOWED.prepare(client).await?;
     Ok(client
         .query_one(&statement, &[&project_id, &user])
@@ -680,6 +724,10 @@ pub fn comment_create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
             Ok(validated) => validated,
             Err(errors) => return Ok(errors.into_response()),
         };
+        let comment_html = match sanitize_comment_html(validated.text("comment_html")) {
+            Ok(value) => value,
+            Err(response) => return Ok(response),
+        };
 
         let now = plane_http_app::write::now();
         let mut comment = IssueComment {
@@ -696,10 +744,7 @@ pub fn comment_create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
                 .json("comment_json")
                 .cloned()
                 .unwrap_or_else(|| JsonText::new("{}")),
-            comment_html: validated
-                .text("comment_html")
-                .unwrap_or("<p></p>")
-                .to_owned(),
+            comment_html: comment_html.unwrap_or_else(|| "<p></p>".to_owned()),
             description_id: None,
             attachments: Vec::new(),
             issue_id,
@@ -740,12 +785,14 @@ pub fn comment_create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         )
         .await?;
 
-        // `model_activity.delay(model_name="issue_comment", …)`.
+        // `model_activity.delay(model_name="issue_comment", …)` with the
+        // request data's `comment_html` replaced by the sanitized saved value.
+        let saved_data = request_data_with_saved_comment_html(ctx, &comment.comment_html)?;
         publish_model_activity(
             ctx,
             "issue_comment",
             &comment.id.to_string(),
-            plane_http_app::write::request_data_arg(ctx)?,
+            TaskArg::Json(saved_data),
             None,
             user,
             &slug,
@@ -787,7 +834,6 @@ pub fn comment_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
         }
 
         let data = ctx.data()?;
-        let requested_data = plane_http_app::write::request_data_json_text(ctx)?;
         let attachments: Vec<&str> = comment.attachments.iter().map(String::as_str).collect();
         let current_instance = django_struct(
             ctx,
@@ -862,6 +908,10 @@ pub fn comment_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
             Ok(validated) => validated,
             Err(errors) => return Ok(errors.into_response()),
         };
+        let comment_html = match sanitize_comment_html(validated.text("comment_html")) {
+            Ok(value) => value,
+            Err(response) => return Ok(response),
+        };
 
         let old = comment.clone();
         if validated.contains("comment_json") {
@@ -870,8 +920,8 @@ pub fn comment_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
                 .cloned()
                 .unwrap_or_else(|| JsonText::new("{}"));
         }
-        if let Some(html) = validated.text("comment_html") {
-            comment.comment_html = html.to_owned();
+        if let Some(html) = comment_html {
+            comment.comment_html = html;
         }
         if let Some(access) = validated.text("access") {
             comment.access = access.to_owned();
@@ -888,11 +938,12 @@ pub fn comment_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
         let changes = plane_db::hooks::issue_comment::description_changes(&old, &comment);
         save_comment(client, &comment, &changes).await?;
 
+        let saved_data = request_data_with_saved_comment_html(ctx, &comment.comment_html)?;
         publish_issue_activity(
             ctx,
             IssueActivityCall::bare(activity_base(
                 "comment.activity.updated",
-                requested_data,
+                TaskArg::json_text(django_json(&saved_data)?),
                 user,
                 &issue_id.to_string(),
                 &project_id.to_string(),
@@ -904,7 +955,7 @@ pub fn comment_patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
             ctx,
             "issue_comment",
             &pk.to_string(),
-            plane_http_app::write::request_data_arg(ctx)?,
+            TaskArg::Json(saved_data),
             Some(current_instance),
             user,
             &slug,
@@ -1236,7 +1287,7 @@ pub fn attachment_create<'a>(
 
         // `Issue.objects.get(…)` then the create permission (`:2028-2046`).
         let issue = issue_any(client, &slug, project_id, issue_id).await?;
-        if !issue_permission(client, project_id, issue.created_by_id, user, true).await? {
+        if !issue_permission(client, project_id, user).await? {
             return Ok(error_body(
                 403,
                 "You are not allowed to upload this attachment",
@@ -1467,7 +1518,7 @@ pub fn attachment_patch<'a>(
         let client = client(ctx)?;
 
         let issue = issue_any(client, &slug, project_id, issue_id).await?;
-        if !issue_permission(client, project_id, issue.created_by_id, user, true).await? {
+        if !issue_permission(client, project_id, user).await? {
             return Ok(error_body(
                 403,
                 "You are not allowed to upload this attachment",
@@ -1858,7 +1909,7 @@ pub fn relation_create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRes
             .prepare(client)
             .await?;
         let rows = client
-            .query(&statement, &[&slug, &requested])
+            .query(&statement, &[&slug, &requested, &user])
             .await
             .map_err(ViewError::from)?;
         let issues: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();

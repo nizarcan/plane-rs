@@ -12,13 +12,13 @@ Every serializer module in `plane.app.serializers`, `plane.api.serializers`, `pl
 
 | Kind | Serializers |
 | --- | ---: |
-| simple | 146 |
+| simple | 147 |
 | dynamic | 16 |
-| v1 | 42 |
-| manual | 23 |
-| **total** | **227** |
+| v1 | 41 |
+| manual | 24 |
+| **total** | **228** |
 
-2888 readable fields, 16 write-only fields recorded for Phase 5, 277 views mapped.
+2890 readable fields, 16 write-only fields recorded for Phase 5, 277 views mapped.
 
 ## Rust runtime
 
@@ -59,6 +59,7 @@ These need a hand-written Rust module (Phase 5 for most of them):
 * `plane.api.serializers.issue.ModuleIssueSerializer` — abstract base class: no `Meta.model`, not instantiable
 * `plane.api.serializers.member.BaseMemberLiteAPISerializer` — abstract base class: no `Meta.model`, not instantiable
 * `plane.api.serializers.module.ModuleSerializer` — to_representation defined in plane.api.serializers.module.ModuleSerializer
+* `plane.api.serializers.user.UserLiteSerializer` — to_representation defined in plane.api.serializers.user.UserLiteSerializer
 * `plane.app.serializers.base.BaseSerializer` — abstract base class: no `Meta.model`, not instantiable
 * `plane.app.serializers.base.DynamicBaseSerializer` — abstract base class: no `Meta.model`, not instantiable
 * `plane.app.serializers.draft.DraftIssueCreateSerializer` — to_representation defined in plane.app.serializers.draft.DraftIssueCreateSerializer
@@ -128,13 +129,13 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `CycleIssueSerializer` (api.serializers.cycle.CycleIssueSerializer) | `db.CycleIssue` | v1 | 11 |  |
 | `CycleLiteSerializer` (api.serializers.cycle.CycleLiteSerializer) | `db.Cycle` | v1 | 22 |  |
 | `CycleSerializer` (api.serializers.cycle.CycleSerializer) | `db.Cycle` | v1 | 31 |  |
-| `CycleUpdateSerializer` (api.serializers.cycle.CycleUpdateSerializer) | `db.Cycle` | manual | 8 | __init__@CycleCreateSerializer; validate: validate |
+| `CycleUpdateSerializer` (api.serializers.cycle.CycleUpdateSerializer) | `db.Cycle` | manual | 9 | __init__@CycleCreateSerializer; validate: validate, validate_sort_order |
 | `TransferCycleIssueRequestSerializer` (api.serializers.cycle.TransferCycleIssueRequestSerializer) | `` | simple | 1 |  |
 | `EstimatePointSerializer` (api.serializers.estimate.EstimatePointSerializer) | `db.EstimatePoint` | v1 | 12 | validate: validate |
 | `EstimateSerializer` (api.serializers.estimate.EstimateSerializer) | `db.Estimate` | v1 | 12 | create@EstimateSerializer |
 | `IntakeIssueCreateSerializer` (api.serializers.intake.IntakeIssueCreateSerializer) | `db.IntakeIssue` | v1 | 1 |  |
 | `IntakeIssueSerializer` (api.serializers.intake.IntakeIssueSerializer) | `db.IntakeIssue` | v1 | 20 |  |
-| `IntakeIssueUpdateSerializer` (api.serializers.intake.IntakeIssueUpdateSerializer) | `db.IntakeIssue` | v1 | 6 | update@IntakeIssueUpdateSerializer; validate: validate |
+| `IntakeIssueUpdateSerializer` (api.serializers.intake.IntakeIssueUpdateSerializer) | `db.IntakeIssue` | v1 | 6 | update@IntakeIssueUpdateSerializer; validate: validate, validate_duplicate_to |
 | `IssueDataSerializer` (api.serializers.intake.IssueDataSerializer) | `` | simple | 3 |  |
 | `IssueForIntakeSerializer` (api.serializers.intake.IssueForIntakeSerializer) | `db.Issue` | v1 | 5 |  |
 | `WorkspaceInviteSerializer` (api.serializers.invite.WorkspaceInviteSerializer) | `db.WorkspaceMemberInvite` | v1 | 7 | validate: validate, validate_email, validate_role |
@@ -142,8 +143,8 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `IssueActivitySerializer` (api.serializers.issue.IssueActivitySerializer) | `db.IssueActivity` | v1 | 18 |  |
 | `IssueAttachmentSerializer` (api.serializers.issue.IssueAttachmentSerializer) | `db.FileAsset` | v1 | 24 |  |
 | `IssueAttachmentUploadSerializer` (api.serializers.issue.IssueAttachmentUploadSerializer) | `` | simple | 5 |  |
-| `IssueCommentCreateSerializer` (api.serializers.issue.IssueCommentCreateSerializer) | `db.IssueComment` | v1 | 5 |  |
-| `IssueCommentSerializer` (api.serializers.issue.IssueCommentSerializer) | `db.IssueComment` | v1 | 19 | validate: validate |
+| `IssueCommentCreateSerializer` (api.serializers.issue.IssueCommentCreateSerializer) | `db.IssueComment` | v1 | 5 | validate: validate |
+| `IssueCommentSerializer` (api.serializers.issue.IssueCommentSerializer) | `db.IssueComment` | v1 | 19 |  |
 | `IssueExpandSerializer` (api.serializers.issue.IssueExpandSerializer) | `db.Issue` | v1 | 33 |  |
 | `IssueLinkCreateSerializer` (api.serializers.issue.IssueLinkCreateSerializer) | `db.IssueLink` | v1 | 3 | create@IssueLinkCreateSerializer; validate: validate_url |
 | `IssueLinkSerializer` (api.serializers.issue.IssueLinkSerializer) | `db.IssueLink` | v1 | 12 |  |
@@ -171,7 +172,7 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `ModuleLinkSerializer` (api.serializers.module.ModuleLinkSerializer) | `db.ModuleLink` | v1 | 12 | create@ModuleLinkSerializer |
 | `ModuleLiteSerializer` (api.serializers.module.ModuleLiteSerializer) | `db.Module` | v1 | 23 |  |
 | `ModuleSerializer` (api.serializers.module.ModuleSerializer) | `db.Module` | manual | 28 | to_representation@ModuleSerializer |
-| `ModuleUpdateSerializer` (api.serializers.module.ModuleUpdateSerializer) | `db.Module` | v1 | 8 | create@ModuleCreateSerializer; update@ModuleUpdateSerializer; validate: validate |
+| `ModuleUpdateSerializer` (api.serializers.module.ModuleUpdateSerializer) | `db.Module` | v1 | 9 | create@ModuleCreateSerializer; update@ModuleUpdateSerializer; validate: validate |
 | `ProjectCreateSerializer` (api.serializers.project.ProjectCreateSerializer) | `db.Project` | v1 | 21 | create@ProjectCreateSerializer; validate: validate |
 | `ProjectLiteSerializer` (api.serializers.project.ProjectLiteSerializer) | `db.Project` | v1 | 9 |  |
 | `ProjectSerializer` (api.serializers.project.ProjectSerializer) | `db.Project` | v1 | 44 | create@ProjectSerializer; validate: validate |
@@ -179,13 +180,13 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `StateLiteSerializer` (api.serializers.state.StateLiteSerializer) | `db.State` | v1 | 4 |  |
 | `StateSerializer` (api.serializers.state.StateSerializer) | `db.State` | v1 | 18 | validate: validate |
 | `StickySerializer` (api.serializers.sticky.StickySerializer) | `db.Sticky` | v1 | 17 | validate: validate |
-| `UserLiteSerializer` (api.serializers.user.UserLiteSerializer) | `db.User` | v1 | 7 |  |
+| `UserLiteSerializer` (api.serializers.user.UserLiteSerializer) | `db.User` | manual | 7 | to_representation@UserLiteSerializer |
 | `WorkspaceLiteSerializer` (api.serializers.workspace.WorkspaceLiteSerializer) | `db.Workspace` | v1 | 3 |  |
 | `AnalyticViewSerializer` (app.serializers.analytic.AnalyticViewSerializer) | `db.AnalyticView` | simple | 11 | create@AnalyticViewSerializer; update@AnalyticViewSerializer |
 | `APIActivityLogSerializer` (app.serializers.api.APIActivityLogSerializer) | `db.APIActivityLog` | simple | 16 |  |
 | `APITokenReadSerializer` (app.serializers.api.APITokenReadSerializer) | `db.APIToken` | simple | 14 |  |
 | `APITokenSerializer` (app.serializers.api.APITokenSerializer) | `db.APIToken` | simple | 15 |  |
-| `FileAssetSerializer` (app.serializers.asset.FileAssetSerializer) | `db.FileAsset` | simple | 24 |  |
+| `FileAssetSerializer` (app.serializers.asset.FileAssetSerializer) | `db.FileAsset` | simple | 24 | validate: validate_asset |
 | `BaseSerializer` (app.serializers.base.BaseSerializer) | `` | manual | 0 |  |
 | `DynamicBaseSerializer` (app.serializers.base.DynamicBaseSerializer) | `` | manual | 0 |  |
 | `CycleIssueSerializer` (app.serializers.cycle.CycleIssueSerializer) | `db.CycleIssue` | simple | 12 |  |
@@ -209,15 +210,15 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `ImporterSerializer` (app.serializers.importer.ImporterSerializer) | `db.Importer` | simple | 19 |  |
 | `IntakeIssueDetailSerializer` (app.serializers.intake.IntakeIssueDetailSerializer) | `db.IntakeIssue` | manual | 7 | to_representation@IntakeIssueDetailSerializer |
 | `IntakeIssueLiteSerializer` (app.serializers.intake.IntakeIssueLiteSerializer) | `db.IntakeIssue` | simple | 5 |  |
-| `IntakeIssueSerializer` (app.serializers.intake.IntakeIssueSerializer) | `db.IntakeIssue` | manual | 7 | to_representation@IntakeIssueSerializer; update@IntakeIssueSerializer; validate: validate |
+| `IntakeIssueSerializer` (app.serializers.intake.IntakeIssueSerializer) | `db.IntakeIssue` | manual | 7 | to_representation@IntakeIssueSerializer; update@IntakeIssueSerializer; validate: validate, validate_duplicate_to |
 | `IntakeSerializer` (app.serializers.intake.IntakeSerializer) | `db.Intake` | simple | 15 |  |
 | `IssueStateIntakeSerializer` (app.serializers.intake.IssueStateIntakeSerializer) | `db.Issue` | simple | 36 |  |
-| `CommentReactionSerializer` (app.serializers.issue.CommentReactionSerializer) | `db.CommentReaction` | simple | 12 |  |
+| `CommentReactionSerializer` (app.serializers.issue.CommentReactionSerializer) | `db.CommentReaction` | simple | 12 | validate: validate_reaction |
 | `CycleBaseSerializer` (app.serializers.issue.CycleBaseSerializer) | `db.Cycle` | simple | 22 |  |
 | `IssueActivitySerializer` (app.serializers.issue.IssueActivitySerializer) | `db.IssueActivity` | simple | 25 |  |
 | `IssueAssigneeSerializer` (app.serializers.issue.IssueAssigneeSerializer) | `db.IssueAssignee` | simple | 11 |  |
 | `IssueAttachmentLiteSerializer` (app.serializers.issue.IssueAttachmentLiteSerializer) | `db.FileAsset` | dynamic | 7 |  |
-| `IssueAttachmentSerializer` (app.serializers.issue.IssueAttachmentSerializer) | `db.FileAsset` | simple | 25 |  |
+| `IssueAttachmentSerializer` (app.serializers.issue.IssueAttachmentSerializer) | `db.FileAsset` | simple | 25 | validate: validate_asset |
 | `IssueCommentSerializer` (app.serializers.issue.IssueCommentSerializer) | `db.IssueComment` | simple | 26 | validate: validate |
 | `IssueCreateSerializer` (app.serializers.issue.IssueCreateSerializer) | `db.Issue` | manual | 34 | to_representation@IssueCreateSerializer; get_fields@IssueCreateSerializer; create@IssueCreateSerializer; update@IssueCreateSerializer; validate: validate |
 | `IssueCycleDetailSerializer` (app.serializers.issue.IssueCycleDetailSerializer) | `db.CycleIssue` | simple | 11 |  |
@@ -234,7 +235,7 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `IssueProjectLiteSerializer` (app.serializers.issue.IssueProjectLiteSerializer) | `db.Issue` | simple | 4 |  |
 | `IssuePublicSerializer` (app.serializers.issue.IssuePublicSerializer) | `db.Issue` | simple | 13 |  |
 | `IssueReactionLiteSerializer` (app.serializers.issue.IssueReactionLiteSerializer) | `db.IssueReaction` | dynamic | 5 |  |
-| `IssueReactionSerializer` (app.serializers.issue.IssueReactionSerializer) | `db.IssueReaction` | simple | 12 |  |
+| `IssueReactionSerializer` (app.serializers.issue.IssueReactionSerializer) | `db.IssueReaction` | simple | 12 | validate: validate_reaction |
 | `IssueRelationSerializer` (app.serializers.issue.IssueRelationSerializer) | `db.IssueRelation` | simple | 11 |  |
 | `IssueSerializer` (app.serializers.issue.IssueSerializer) | `db.Issue` | dynamic | 25 | validate: validate |
 | `IssueStateFlatSerializer` (app.serializers.issue.IssueStateFlatSerializer) | `db.Issue` | simple | 5 |  |
@@ -257,8 +258,8 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `NotificationSerializer` (app.serializers.notification.NotificationSerializer) | `db.Notification` | simple | 25 |  |
 | `UserNotificationPreferenceSerializer` (app.serializers.notification.UserNotificationPreferenceSerializer) | `db.UserNotificationPreference` | simple | 14 |  |
 | `PageBinaryUpdateSerializer` (app.serializers.page.PageBinaryUpdateSerializer) | `` | simple | 3 | update@PageBinaryUpdateSerializer; validate: validate_description_binary, validate_description_html |
-| `PageDetailSerializer` (app.serializers.page.PageDetailSerializer) | `db.Page` | simple | 19 | create@PageSerializer; update@PageSerializer |
-| `PageSerializer` (app.serializers.page.PageSerializer) | `db.Page` | simple | 18 | create@PageSerializer; update@PageSerializer |
+| `PageDetailSerializer` (app.serializers.page.PageDetailSerializer) | `db.Page` | simple | 18 | create@PageSerializer; update@PageSerializer; validate: validate_description_html |
+| `PageSerializer` (app.serializers.page.PageSerializer) | `db.Page` | simple | 17 | create@PageSerializer; update@PageSerializer |
 | `PageVersionDetailSerializer` (app.serializers.page.PageVersionDetailSerializer) | `db.PageVersion` | simple | 12 |  |
 | `PageVersionSerializer` (app.serializers.page.PageVersionSerializer) | `db.PageVersion` | simple | 9 |  |
 | `DeployBoardSerializer` (app.serializers.project.DeployBoardSerializer) | `db.DeployBoard` | simple | 20 | validate: validate_intake |
@@ -274,10 +275,10 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `ProjectMemberRoleSerializer` (app.serializers.project.ProjectMemberRoleSerializer) | `db.ProjectMember` | dynamic | 6 |  |
 | `ProjectMemberSerializer` (app.serializers.project.ProjectMemberSerializer) | `db.ProjectMember` | simple | 16 |  |
 | `ProjectPublicMemberSerializer` (app.serializers.project.ProjectPublicMemberSerializer) | `db.ProjectPublicMember` | simple | 9 |  |
-| `ProjectSerializer` (app.serializers.project.ProjectSerializer) | `db.Project` | simple | 38 | create@ProjectSerializer; validate: validate, validate_identifier, validate_name |
+| `ProjectSerializer` (app.serializers.project.ProjectSerializer) | `db.Project` | simple | 38 | create@ProjectSerializer; validate: validate, validate_cover_image_asset, validate_estimate, validate_identifier, validate_name |
 | `StateLiteSerializer` (app.serializers.state.StateLiteSerializer) | `db.State` | simple | 4 |  |
 | `StateSerializer` (app.serializers.state.StateSerializer) | `db.State` | simple | 10 | validate: validate |
-| `AccountSerializer` (app.serializers.user.AccountSerializer) | `db.Account` | simple | 13 |  |
+| `AccountSerializer` (app.serializers.user.AccountSerializer) | `db.Account` | simple | 10 |  |
 | `ChangePasswordSerializer` (app.serializers.user.ChangePasswordSerializer) | `` | simple | 3 | validate: validate |
 | `ProfileSerializer` (app.serializers.user.ProfileSerializer) | `db.Profile` | simple | 29 |  |
 | `ResetPasswordSerializer` (app.serializers.user.ResetPasswordSerializer) | `` | simple | 1 |  |
@@ -294,10 +295,10 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `PageRecentVisitSerializer` (app.serializers.workspace.PageRecentVisitSerializer) | `db.Page` | simple | 6 |  |
 | `ProjectRecentVisitSerializer` (app.serializers.workspace.ProjectRecentVisitSerializer) | `db.Project` | simple | 5 |  |
 | `StickySerializer` (app.serializers.workspace.StickySerializer) | `db.Sticky` | simple | 17 | validate: validate |
-| `WorkSpaceMemberInvitePublicSerializer` (app.serializers.workspace.WorkSpaceMemberInvitePublicSerializer) | `db.WorkspaceMemberInvite` | simple | 10 |  |
+| `WorkSpaceMemberInvitePublicSerializer` (app.serializers.workspace.WorkSpaceMemberInvitePublicSerializer) | `db.WorkspaceMemberInvite` | simple | 9 |  |
 | `WorkSpaceMemberInviteSerializer` (app.serializers.workspace.WorkSpaceMemberInviteSerializer) | `db.WorkspaceMemberInvite` | simple | 14 |  |
 | `WorkSpaceMemberSerializer` (app.serializers.workspace.WorkSpaceMemberSerializer) | `db.WorkspaceMember` | dynamic | 17 |  |
-| `WorkSpaceSerializer` (app.serializers.workspace.WorkSpaceSerializer) | `db.Workspace` | dynamic | 17 | validate: validate_name, validate_slug |
+| `WorkSpaceSerializer` (app.serializers.workspace.WorkSpaceSerializer) | `db.Workspace` | dynamic | 17 | validate: validate_logo_asset, validate_name, validate_slug |
 | `WorkspaceHomePreferenceSerializer` (app.serializers.workspace.WorkspaceHomePreferenceSerializer) | `db.WorkspaceHomePreference` | simple | 3 |  |
 | `WorkspaceLiteSerializer` (app.serializers.workspace.WorkspaceLiteSerializer) | `db.Workspace` | simple | 4 |  |
 | `WorkspaceMemberAdminSerializer` (app.serializers.workspace.WorkspaceMemberAdminSerializer) | `db.WorkspaceMember` | dynamic | 17 |  |
@@ -320,7 +321,7 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `IntakeIssueSerializer` (space.serializer.intake.IntakeIssueSerializer) | `db.IntakeIssue` | simple | 20 |  |
 | `IssueStateIntakeSerializer` (space.serializer.intake.IssueStateIntakeSerializer) | `db.Issue` | simple | 37 |  |
 | `CommentReactionLiteSerializer` (space.serializer.issue.CommentReactionLiteSerializer) | `db.CommentReaction` | simple | 4 |  |
-| `CommentReactionSerializer` (space.serializer.issue.CommentReactionSerializer) | `db.CommentReaction` | simple | 11 |  |
+| `CommentReactionSerializer` (space.serializer.issue.CommentReactionSerializer) | `db.CommentReaction` | simple | 11 | validate: validate_reaction |
 | `IssueAttachmentSerializer` (space.serializer.issue.IssueAttachmentSerializer) | `db.FileAsset` | simple | 24 |  |
 | `IssueCommentSerializer` (space.serializer.issue.IssueCommentSerializer) | `db.IssueComment` | simple | 26 |  |
 | `IssueCreateSerializer` (space.serializer.issue.IssueCreateSerializer) | `db.Issue` | manual | 32 | to_representation@IssueCreateSerializer; create@IssueCreateSerializer; update@IssueCreateSerializer; validate: validate |
@@ -330,10 +331,11 @@ These need a hand-written Rust module (Phase 5 for most of them):
 | `IssueModuleDetailSerializer` (space.serializer.issue.IssueModuleDetailSerializer) | `db.ModuleIssue` | simple | 11 |  |
 | `IssueProjectLiteSerializer` (space.serializer.issue.IssueProjectLiteSerializer) | `db.Issue` | simple | 4 |  |
 | `IssuePublicSerializer` (space.serializer.issue.IssuePublicSerializer) | `db.Issue` | simple | 14 |  |
-| `IssueReactionSerializer` (space.serializer.issue.IssueReactionSerializer) | `db.IssueReaction` | simple | 5 |  |
+| `IssueReactionSerializer` (space.serializer.issue.IssueReactionSerializer) | `db.IssueReaction` | simple | 5 | validate: validate_reaction |
 | `IssueRelationSerializer` (space.serializer.issue.IssueRelationSerializer) | `db.IssueRelation` | simple | 5 |  |
 | `IssueSerializer` (space.serializer.issue.IssueSerializer) | `db.Issue` | simple | 43 |  |
 | `IssueStateFlatSerializer` (space.serializer.issue.IssueStateFlatSerializer) | `db.Issue` | simple | 5 |  |
+| `IssueVoteListPublicSerializer` (space.serializer.issue.IssueVoteListPublicSerializer) | `db.IssueVote` | simple | 6 |  |
 | `IssueVoteSerializer` (space.serializer.issue.IssueVoteSerializer) | `db.IssueVote` | simple | 5 |  |
 | `LabelLiteSerializer` (space.serializer.issue.LabelLiteSerializer) | `db.Label` | simple | 3 |  |
 | `LabelSerializer` (space.serializer.issue.LabelSerializer) | `db.Label` | simple | 17 |  |
@@ -553,6 +555,7 @@ Manual because: __init__ defined in plane.api.serializers.cycle.CycleCreateSeria
 | 6 | `external_source` | CharField | `external_source` |  |  | yes | str | CharField |  |
 | 7 | `external_id` | CharField | `external_id` |  |  | yes | str | CharField |  |
 | 8 | `timezone` | ChoiceField | `timezone` |  |  |  | str | CharField | 433 choices (see choice set `choices:adc72be4f903`) |
+| 9 | `sort_order` | FloatField | `sort_order` |  |  |  | float | FloatField |  |
 
 ### `plane.api.serializers.cycle.TransferCycleIssueRequestSerializer`
 
@@ -1283,6 +1286,7 @@ Model: `db.Module` · base: `plane.api.serializers.module.ModuleCreateSerializer
 | 6 | `lead` | PrimaryKeyRelatedField | `lead` |  |  | yes | uuid | ForeignKey | pk uuid |
 | 7 | `external_source` | CharField | `external_source` |  |  | yes | str | CharField |  |
 | 8 | `external_id` | CharField | `external_id` |  |  | yes | str | CharField |  |
+| 9 | `sort_order` | FloatField | `sort_order` |  |  |  | float | FloatField |  |
 
 Write-only fields (not in the response; Phase 5):
 
@@ -1477,7 +1481,9 @@ Model: `db.Sticky` · base: `plane.api.serializers.base.BaseSerializer` · codeg
 
 ### `plane.api.serializers.user.UserLiteSerializer`
 
-Model: `db.User` · base: `plane.api.serializers.base.BaseSerializer` · codegen: **v1**
+Model: `db.User` · base: `plane.api.serializers.base.BaseSerializer` · codegen: **manual**
+
+Manual because: to_representation defined in plane.api.serializers.user.UserLiteSerializer.
 
 | # | Field | DRF class | Source | RO | WO | Null | Type | Model field | Notes |
 | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1708,7 +1714,7 @@ Model: `db.Cycle` · base: `plane.app.serializers.base.BaseSerializer` · codege
 | 1 | `id` | PrimaryKeyRelatedField | `id` | yes |  |  | uuid | UUIDField | pk None |
 | 2 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
 | 3 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 4 | `deleted_at` | DateTimeField | `deleted_at` |  |  | yes | datetime | DateTimeField | ISO 8601 |
+| 4 | `deleted_at` | DateTimeField | `deleted_at` | yes |  | yes | datetime | DateTimeField | ISO 8601 |
 | 5 | `name` | CharField | `name` |  |  |  | str | CharField |  |
 | 6 | `description` | CharField | `description` |  |  |  | str | TextField |  |
 | 7 | `start_date` | DateTimeField | `start_date` |  |  | yes | datetime | DateTimeField | ISO 8601 |
@@ -1717,7 +1723,7 @@ Model: `db.Cycle` · base: `plane.app.serializers.base.BaseSerializer` · codege
 | 10 | `sort_order` | FloatField | `sort_order` |  |  |  | float | FloatField |  |
 | 11 | `external_source` | CharField | `external_source` |  |  | yes | str | CharField |  |
 | 12 | `external_id` | CharField | `external_id` |  |  | yes | str | CharField |  |
-| 13 | `progress_snapshot` | JSONField | `progress_snapshot` |  |  |  | json | JSONField | jsonb/text |
+| 13 | `progress_snapshot` | JSONField | `progress_snapshot` | yes |  |  | json | JSONField | jsonb/text |
 | 14 | `archived_at` | DateTimeField | `archived_at` | yes |  | yes | datetime | DateTimeField | ISO 8601 |
 | 15 | `logo_props` | JSONField | `logo_props` |  |  |  | json | JSONField | jsonb/text |
 | 16 | `timezone` | ChoiceField | `timezone` |  |  |  | str | CharField | 433 choices (see choice set `choices:adc72be4f903`) |
@@ -2344,8 +2350,8 @@ Manual because: to_representation defined in plane.app.serializers.issue.IssueCr
 | 26 | `updated_by` | PrimaryKeyRelatedField | `updated_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
 | 27 | `project` | PrimaryKeyRelatedField | `project` | yes |  |  | uuid | ForeignKey | pk uuid |
 | 28 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
-| 29 | `parent` | PrimaryKeyRelatedField | `parent` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 30 | `state` | PrimaryKeyRelatedField | `state` |  |  | yes | uuid | ForeignKey | pk uuid |
+| 29 | `parent` | PrimaryKeyRelatedField | `parent` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 30 | `state` | PrimaryKeyRelatedField | `state` | yes |  | yes | uuid | ForeignKey | pk uuid |
 | 31 | `estimate_point` | PrimaryKeyRelatedField | `estimate_point` |  |  | yes | uuid | ForeignKey | pk uuid |
 | 32 | `type` | PrimaryKeyRelatedField | `type` |  |  | yes | uuid | ForeignKey | pk uuid |
 | 33 | `assignees` | ManyRelatedField | `assignees` | yes |  |  | list<uuid> | ManyToManyField | pk uuid; child PrimaryKeyRelatedField |
@@ -3173,20 +3179,19 @@ Model: `db.Page` · base: `plane.app.serializers.page.PageSerializer` · codegen
 | 3 | `owned_by` | PrimaryKeyRelatedField | `owned_by` | yes |  |  | uuid | ForeignKey | pk uuid |
 | 4 | `access` | ChoiceField | `access` |  |  |  | int | PositiveSmallIntegerField | 2 choices |
 | 5 | `color` | CharField | `color` |  |  |  | str | CharField |  |
-| 6 | `parent` | PrimaryKeyRelatedField | `parent` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 7 | `is_favorite` | BooleanField | `is_favorite` | yes |  |  | bool | annotation |  |
-| 8 | `is_locked` | BooleanField | `is_locked` |  |  |  | bool | BooleanField |  |
-| 9 | `archived_at` | DateField | `archived_at` |  |  | yes | date | DateField | ISO 8601 |
-| 10 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
-| 11 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 12 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 13 | `created_by` | PrimaryKeyRelatedField | `created_by` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 14 | `updated_by` | PrimaryKeyRelatedField | `updated_by` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 15 | `view_props` | JSONField | `view_props` |  |  |  | json | JSONField | jsonb/text |
-| 16 | `logo_props` | JSONField | `logo_props` |  |  |  | json | JSONField | jsonb/text |
-| 17 | `label_ids` | ListField | `label_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
-| 18 | `project_ids` | ListField | `project_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
-| 19 | `description_html` | CharField | `description_html` |  |  |  | str | TextField |  |
+| 6 | `is_favorite` | BooleanField | `is_favorite` | yes |  |  | bool | annotation |  |
+| 7 | `is_locked` | BooleanField | `is_locked` | yes |  |  | bool | BooleanField |  |
+| 8 | `archived_at` | DateField | `archived_at` | yes |  | yes | date | DateField | ISO 8601 |
+| 9 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 10 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 11 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 12 | `created_by` | PrimaryKeyRelatedField | `created_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 13 | `updated_by` | PrimaryKeyRelatedField | `updated_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 14 | `view_props` | JSONField | `view_props` |  |  |  | json | JSONField | jsonb/text |
+| 15 | `logo_props` | JSONField | `logo_props` |  |  |  | json | JSONField | jsonb/text |
+| 16 | `label_ids` | ListField | `label_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
+| 17 | `project_ids` | ListField | `project_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
+| 18 | `description_html` | CharField | `description_html` |  |  |  | str | TextField |  |
 
 Write-only fields (not in the response; Phase 5):
 
@@ -3205,19 +3210,18 @@ Model: `db.Page` · base: `plane.app.serializers.base.BaseSerializer` · codegen
 | 3 | `owned_by` | PrimaryKeyRelatedField | `owned_by` | yes |  |  | uuid | ForeignKey | pk uuid |
 | 4 | `access` | ChoiceField | `access` |  |  |  | int | PositiveSmallIntegerField | 2 choices |
 | 5 | `color` | CharField | `color` |  |  |  | str | CharField |  |
-| 6 | `parent` | PrimaryKeyRelatedField | `parent` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 7 | `is_favorite` | BooleanField | `is_favorite` | yes |  |  | bool | annotation |  |
-| 8 | `is_locked` | BooleanField | `is_locked` |  |  |  | bool | BooleanField |  |
-| 9 | `archived_at` | DateField | `archived_at` |  |  | yes | date | DateField | ISO 8601 |
-| 10 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
-| 11 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 12 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 13 | `created_by` | PrimaryKeyRelatedField | `created_by` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 14 | `updated_by` | PrimaryKeyRelatedField | `updated_by` |  |  | yes | uuid | ForeignKey | pk uuid |
-| 15 | `view_props` | JSONField | `view_props` |  |  |  | json | JSONField | jsonb/text |
-| 16 | `logo_props` | JSONField | `logo_props` |  |  |  | json | JSONField | jsonb/text |
-| 17 | `label_ids` | ListField | `label_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
-| 18 | `project_ids` | ListField | `project_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
+| 6 | `is_favorite` | BooleanField | `is_favorite` | yes |  |  | bool | annotation |  |
+| 7 | `is_locked` | BooleanField | `is_locked` | yes |  |  | bool | BooleanField |  |
+| 8 | `archived_at` | DateField | `archived_at` | yes |  | yes | date | DateField | ISO 8601 |
+| 9 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 10 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 11 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 12 | `created_by` | PrimaryKeyRelatedField | `created_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 13 | `updated_by` | PrimaryKeyRelatedField | `updated_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 14 | `view_props` | JSONField | `view_props` |  |  |  | json | JSONField | jsonb/text |
+| 15 | `logo_props` | JSONField | `logo_props` |  |  |  | json | JSONField | jsonb/text |
+| 16 | `label_ids` | ListField | `label_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
+| 17 | `project_ids` | ListField | `project_ids` |  |  |  | list<uuid> | annotation | child UUIDField |
 
 Write-only fields (not in the response; Phase 5):
 
@@ -3630,14 +3634,11 @@ Model: `db.Account` · base: `plane.app.serializers.base.BaseSerializer` · code
 | 3 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
 | 4 | `provider_account_id` | CharField | `provider_account_id` |  |  |  | str | CharField |  |
 | 5 | `provider` | ChoiceField | `provider` |  |  |  | str | CharField | 3 choices |
-| 6 | `access_token` | CharField | `access_token` |  |  |  | str | TextField |  |
-| 7 | `access_token_expired_at` | DateTimeField | `access_token_expired_at` |  |  | yes | datetime | DateTimeField | ISO 8601 |
-| 8 | `refresh_token` | CharField | `refresh_token` |  |  | yes | str | TextField |  |
-| 9 | `refresh_token_expired_at` | DateTimeField | `refresh_token_expired_at` |  |  | yes | datetime | DateTimeField | ISO 8601 |
-| 10 | `last_connected_at` | DateTimeField | `last_connected_at` |  |  |  | datetime | DateTimeField | ISO 8601 |
-| 11 | `id_token` | CharField | `id_token` |  |  |  | str | TextField |  |
-| 12 | `metadata` | JSONField | `metadata` |  |  |  | json | JSONField | jsonb/text |
-| 13 | `user` | PrimaryKeyRelatedField | `user` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 6 | `access_token_expired_at` | DateTimeField | `access_token_expired_at` |  |  | yes | datetime | DateTimeField | ISO 8601 |
+| 7 | `refresh_token_expired_at` | DateTimeField | `refresh_token_expired_at` |  |  | yes | datetime | DateTimeField | ISO 8601 |
+| 8 | `last_connected_at` | DateTimeField | `last_connected_at` |  |  |  | datetime | DateTimeField | ISO 8601 |
+| 9 | `metadata` | JSONField | `metadata` |  |  |  | json | JSONField | jsonb/text |
+| 10 | `user` | PrimaryKeyRelatedField | `user` | yes |  |  | uuid | ForeignKey | pk uuid |
 
 ### `plane.app.serializers.user.ChangePasswordSerializer`
 
@@ -3963,12 +3964,11 @@ Model: `db.WorkspaceMemberInvite` · base: `plane.app.serializers.base.BaseSeria
 | 2 | `email` | CharField | `email` | yes |  |  | str | CharField |  |
 | 3 | `workspace` | WorkspaceLiteSerializer | `workspace` | yes |  |  | serializer | ForeignKey | nested WorkspaceLiteSerializer |
 | 4 | `role` | ChoiceField | `role` | yes |  |  | int | PositiveSmallIntegerField | 3 choices |
-| 5 | `message` | CharField | `message` | yes |  | yes | str | TextField |  |
-| 6 | `accepted` | BooleanField | `accepted` | yes |  |  | bool | BooleanField |  |
-| 7 | `responded_at` | DateTimeField | `responded_at` | yes |  | yes | datetime | DateTimeField | ISO 8601 |
-| 8 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 9 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
-| 10 | `created_by` | PrimaryKeyRelatedField | `created_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
+| 5 | `accepted` | BooleanField | `accepted` | yes |  |  | bool | BooleanField |  |
+| 6 | `responded_at` | DateTimeField | `responded_at` | yes |  | yes | datetime | DateTimeField | ISO 8601 |
+| 7 | `created_at` | DateTimeField | `created_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 8 | `updated_at` | DateTimeField | `updated_at` | yes |  |  | datetime | DateTimeField | ISO 8601 |
+| 9 | `created_by` | PrimaryKeyRelatedField | `created_by` | yes |  | yes | uuid | ForeignKey | pk uuid |
 
 ### `plane.app.serializers.workspace.WorkSpaceMemberInviteSerializer`
 
@@ -4772,6 +4772,19 @@ Model: `db.Issue` · base: `plane.space.serializer.base.BaseSerializer` · codeg
 | 4 | `state_detail` | StateLiteSerializer | `state` | yes |  |  | serializer | ForeignKey | nested StateLiteSerializer |
 | 5 | `project_detail` | ProjectLiteSerializer | `project` | yes |  |  | serializer | ForeignKey | nested ProjectLiteSerializer |
 
+### `plane.space.serializer.issue.IssueVoteListPublicSerializer`
+
+Model: `db.IssueVote` · base: `plane.space.serializer.base.BaseSerializer` · codegen: **simple**
+
+| # | Field | DRF class | Source | RO | WO | Null | Type | Model field | Notes |
+| ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `issue` | PrimaryKeyRelatedField | `issue` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 2 | `vote` | ChoiceField | `vote` | yes |  |  | int | IntegerField | 2 choices |
+| 3 | `workspace` | PrimaryKeyRelatedField | `workspace` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 4 | `project` | PrimaryKeyRelatedField | `project` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 5 | `actor` | PrimaryKeyRelatedField | `actor` | yes |  |  | uuid | ForeignKey | pk uuid |
+| 6 | `actor_details` | UserLiteSerializer | `actor` | yes |  |  | serializer | ForeignKey | nested UserLiteSerializer |
+
 ### `plane.space.serializer.issue.IssueVoteSerializer`
 
 Model: `db.IssueVote` · base: `plane.space.serializer.base.BaseSerializer` · codegen: **simple**
@@ -4948,46 +4961,46 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.api.views.asset.UserServerAssetEndpoint` | 2 |  |  |  |
 | `plane.api.views.cycle.CycleArchiveUnarchiveAPIEndpoint` | 3 |  |  | `CycleSerializer` (cycle.py:788, get many=True, fields=self.fields, expand=self.expand) |
 | `plane.api.views.cycle.CycleDetailAPIEndpoint` | 1 | `CycleSerializer` |  | `CycleSerializer` (cycle.py:519, get fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:551, patch)<br>`CycleUpdateSerializer` (cycle.py:571, patch)<br>`CycleSerializer` (cycle.py:605, patch) |
-| `plane.api.views.cycle.CycleIssueDetailAPIEndpoint` | 1 | `CycleIssueSerializer` |  | `CycleIssueSerializer` (cycle.py:1139, get fields=self.fields, expand=self.expand) |
-| `plane.api.views.cycle.CycleIssueListCreateAPIEndpoint` | 1 | `CycleIssueSerializer` |  | `IssueSerializer` (cycle.py:943, get many=True, fields=self.fields, expand=self.expand)<br>`CycleIssueSerializer` (cycle.py:1068, post many=True) |
+| `plane.api.views.cycle.CycleIssueDetailAPIEndpoint` | 1 | `CycleIssueSerializer` |  | `CycleIssueSerializer` (cycle.py:1143, get fields=self.fields, expand=self.expand) |
+| `plane.api.views.cycle.CycleIssueListCreateAPIEndpoint` | 1 | `CycleIssueSerializer` |  | `IssueSerializer` (cycle.py:945, get many=True, fields=self.fields, expand=self.expand)<br>`CycleIssueSerializer` (cycle.py:1072, post many=True) |
 | `plane.api.views.cycle.CycleListCreateAPIEndpoint` | 1 | `CycleSerializer` |  | `CycleSerializer` (cycle.py:205, get many=True, fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:220, get many=True, fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:235, get many=True, fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:250, get many=True, fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:265, get many=True, fields=self.fields, expand=self.expand)<br>`CycleSerializer` (cycle.py:276, get many=True, fields=self.fields, expand=self.expand)<br>`CycleCreateSerializer` (cycle.py:310, post)<br>`CycleSerializer` (cycle.py:350, post) |
 | `plane.api.views.cycle.CycleListLiteAPIEndpoint` | 1 | `CycleLiteSerializer` |  | `CycleLiteSerializer` (cycle.py:404, get many=True) |
 | `plane.api.views.cycle.TransferCycleIssueAPIEndpoint` | 1 |  |  |  |
-| `plane.api.views.intake.IntakeIssueDetailAPIEndpoint` | 1 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (intake.py:293, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (intake.py:397, patch)<br>`IntakeIssueUpdateSerializer` (intake.py:409, patch)<br>`IssueSerializer` (intake.py:426, patch)<br>`IntakeIssueSerializer` (intake.py:436, patch)<br>`IntakeIssueSerializer` (intake.py:452, patch)<br>`IntakeIssueSerializer` (intake.py:454, patch) |
-| `plane.api.views.intake.IntakeIssueListCreateAPIEndpoint` | 1 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (intake.py:123, get many=True, fields=self.fields, expand=self.expand)<br>`IntakeIssueSerializer` (intake.py:229, post) |
+| `plane.api.views.intake.IntakeIssueDetailAPIEndpoint` | 1 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (intake.py:302, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (intake.py:421, patch)<br>`IntakeIssueUpdateSerializer` (intake.py:433, patch)<br>`IssueSerializer` (intake.py:450, patch)<br>`IntakeIssueSerializer` (intake.py:460, patch)<br>`IntakeIssueSerializer` (intake.py:476, patch)<br>`IntakeIssueSerializer` (intake.py:478, patch) |
+| `plane.api.views.intake.IntakeIssueListCreateAPIEndpoint` | 1 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (intake.py:124, get many=True, fields=self.fields, expand=self.expand)<br>`IntakeIssueSerializer` (intake.py:238, post) |
 | `plane.api.views.invite.WorkspaceInvitationsViewset` | 4 | `WorkspaceInviteSerializer` |  | `WorkspaceInviteSerializer` (invite.py:48, list many=True)<br>`WorkspaceInviteSerializer` (invite.py:57, list many=True)<br>`WorkspaceInviteSerializer` (invite.py:77, retrieve)<br>`WorkspaceInviteSerializer` (invite.py:91, create)<br>`WorkspaceInviteSerializer` (invite.py:119, partial_update) |
-| `plane.api.views.issue.IssueActivityDetailAPIEndpoint` | 2 |  |  | `IssueActivitySerializer` (issue.py:1943, get fields=self.fields, expand=self.expand) |
-| `plane.api.views.issue.IssueActivityListAPIEndpoint` | 2 |  |  | `IssueActivitySerializer` (issue.py:1878, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.api.views.issue.IssueAttachmentDetailAPIEndpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (issue.py:2393, patch) |
-| `plane.api.views.issue.IssueAttachmentListCreateAPIEndpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (issue.py:2132, post)<br>`IssueAttachmentSerializer` (issue.py:2179, get many=True) |
-| `plane.api.views.issue.IssueCommentDetailAPIEndpoint` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:1682, get fields=self.fields, expand=self.expand)<br>`IssueCommentSerializer` (issue.py:1729, patch)<br>`IssueCommentCreateSerializer` (issue.py:1750, patch)<br>`IssueCommentSerializer` (issue.py:1774, patch)<br>`IssueCommentSerializer` (issue.py:1811, delete) |
-| `plane.api.views.issue.IssueCommentListCreateAPIEndpoint` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:1526, get many=True, fields=self.fields, expand=self.expand)<br>`IssueCommentCreateSerializer` (issue.py:1586, post)<br>`IssueCommentSerializer` (issue.py:1612, post) |
-| `plane.api.views.issue.IssueDetailAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:671, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:724, put)<br>`IssueSerializer` (issue.py:727, put)<br>`IssueSerializer` (issue.py:775, put)<br>`IssueSerializer` (issue.py:848, patch)<br>`IssueSerializer` (issue.py:849, patch)<br>`IssueSerializer` (issue.py:934, delete) |
-| `plane.api.views.issue.IssueLinkDetailAPIEndpoint` | 2 | `IssueLinkSerializer` |  | `IssueLinkSerializer` (issue.py:1359, get fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1364, get many=True, fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1368, get fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1400, patch)<br>`IssueLinkSerializer` (issue.py:1402, patch)<br>`IssueLinkSerializer` (issue.py:1417, patch)<br>`IssueLinkSerializer` (issue.py:1440, delete) |
-| `plane.api.views.issue.IssueLinkListCreateAPIEndpoint` | 2 | `IssueLinkSerializer` |  | `IssueLinkSerializer` (issue.py:1250, get many=True, fields=self.fields, expand=self.expand)<br>`IssueLinkCreateSerializer` (issue.py:1281, post)<br>`IssueLinkSerializer` (issue.py:1295, post) |
-| `plane.api.views.issue.IssueListCreateAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:419, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:512, get many=True, fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:542, post) |
-| `plane.api.views.issue.IssueRelationListCreateAPIEndpoint` | 1 | `IssueRelationSerializer` |  | `IssueRelationSerializer` (issue.py:2689, post many=True)<br>`IssueRelationCreateSerializer` (issue.py:2722, post) |
+| `plane.api.views.issue.IssueActivityDetailAPIEndpoint` | 2 |  |  | `IssueActivitySerializer` (issue.py:1954, get fields=self.fields, expand=self.expand) |
+| `plane.api.views.issue.IssueActivityListAPIEndpoint` | 2 |  |  | `IssueActivitySerializer` (issue.py:1887, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.api.views.issue.IssueAttachmentDetailAPIEndpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (issue.py:2396, patch) |
+| `plane.api.views.issue.IssueAttachmentListCreateAPIEndpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (issue.py:2143, post)<br>`IssueAttachmentSerializer` (issue.py:2190, get many=True) |
+| `plane.api.views.issue.IssueCommentDetailAPIEndpoint` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:1689, get fields=self.fields, expand=self.expand)<br>`IssueCommentSerializer` (issue.py:1737, patch)<br>`IssueCommentCreateSerializer` (issue.py:1758, patch)<br>`IssueCommentSerializer` (issue.py:1783, patch)<br>`IssueCommentSerializer` (issue.py:1820, delete) |
+| `plane.api.views.issue.IssueCommentListCreateAPIEndpoint` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:1530, get many=True, fields=self.fields, expand=self.expand)<br>`IssueCommentCreateSerializer` (issue.py:1592, post)<br>`IssueCommentSerializer` (issue.py:1619, post) |
+| `plane.api.views.issue.IssueDetailAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:655, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:708, put)<br>`IssueSerializer` (issue.py:711, put)<br>`IssueSerializer` (issue.py:759, put)<br>`IssueSerializer` (issue.py:833, patch)<br>`IssueSerializer` (issue.py:834, patch)<br>`IssueSerializer` (issue.py:919, delete) |
+| `plane.api.views.issue.IssueLinkDetailAPIEndpoint` | 2 | `IssueLinkSerializer` |  | `IssueLinkSerializer` (issue.py:1353, get fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1360, get many=True, fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1370, get fields=self.fields, expand=self.expand)<br>`IssueLinkSerializer` (issue.py:1404, patch)<br>`IssueLinkSerializer` (issue.py:1406, patch)<br>`IssueLinkSerializer` (issue.py:1421, patch)<br>`IssueLinkSerializer` (issue.py:1444, delete) |
+| `plane.api.views.issue.IssueLinkListCreateAPIEndpoint` | 2 | `IssueLinkSerializer` |  | `IssueLinkSerializer` (issue.py:1242, get many=True, fields=self.fields, expand=self.expand)<br>`IssueLinkCreateSerializer` (issue.py:1275, post)<br>`IssueLinkSerializer` (issue.py:1289, post) |
+| `plane.api.views.issue.IssueListCreateAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:401, get fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:494, get many=True, fields=self.fields, expand=self.expand)<br>`IssueSerializer` (issue.py:526, post) |
+| `plane.api.views.issue.IssueRelationListCreateAPIEndpoint` | 1 | `IssueRelationSerializer` |  | `IssueRelationSerializer` (issue.py:2692, post many=True)<br>`IssueRelationCreateSerializer` (issue.py:2725, post) |
 | `plane.api.views.issue.IssueSearchEndpoint` | 2 |  |  |  |
-| `plane.api.views.issue.LabelDetailAPIEndpoint` | 1 | `LabelSerializer` |  | `LabelSerializer` (issue.py:1109, get)<br>`LabelCreateUpdateSerializer` (issue.py:1140, patch)<br>`LabelSerializer` (issue.py:1163, patch) |
-| `plane.api.views.issue.LabelListCreateAPIEndpoint` | 1 | `LabelSerializer` |  | `LabelCreateUpdateSerializer` (issue.py:1002, post)<br>`LabelSerializer` (issue.py:1030, post)<br>`LabelSerializer` (issue.py:1076, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.api.views.issue.WorkspaceIssueAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:326, get fields=self.fields, expand=self.expand) |
-| `plane.api.views.member.ProjectMemberDetailAPIEndpoint` | 2 |  |  | `UserLiteSerializer` (member.py:199, get)<br>`ProjectMemberSerializer` (member.py:218, patch) |
-| `plane.api.views.member.ProjectMemberListCreateAPIEndpoint` | 2 |  |  | `UserLiteSerializer` (member.py:148, get many=True)<br>`ProjectMemberSerializer` (member.py:161, post) |
-| `plane.api.views.member.ProjectMemberLiteAPIEndpoint` | 1 |  |  | `ProjectMemberLiteAPISerializer` (member.py:336, get many=True) |
-| `plane.api.views.member.WorkspaceMemberAPIEndpoint` | 1 |  |  | `UserLiteSerializer` (member.py:95, get) |
-| `plane.api.views.member.WorkspaceMemberLiteAPIEndpoint` | 1 |  |  | `WorkspaceMemberLiteAPISerializer` (member.py:281, get many=True) |
-| `plane.api.views.module.ModuleArchiveUnarchiveAPIEndpoint` | 3 |  |  | `ModuleSerializer` (module.py:1076, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.api.views.module.ModuleDetailAPIEndpoint` | 1 | `ModuleSerializer` |  | `ModuleSerializer` (module.py:461, patch)<br>`ModuleUpdateSerializer` (module.py:468, patch)<br>`ModuleSerializer` (module.py:525, get fields=self.fields, expand=self.expand) |
-| `plane.api.views.module.ModuleIssueDetailAPIEndpoint` | 1 | `ModuleIssueSerializer` |  | `IssueSerializer` (module.py:909, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.api.views.module.ModuleIssueListCreateAPIEndpoint` | 1 | `ModuleIssueSerializer` |  | `IssueSerializer` (module.py:695, get many=True, fields=self.fields, expand=self.expand)<br>`ModuleIssueSerializer` (module.py:788, post many=True) |
-| `plane.api.views.module.ModuleListCreateAPIEndpoint` | 1 | `ModuleSerializer` |  | `ModuleCreateSerializer` (module.py:202, post)<br>`ModuleSerializer` (module.py:242, post)<br>`ModuleSerializer` (module.py:276, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.api.views.module.ModuleListLiteAPIEndpoint` | 1 | `ModuleLiteSerializer` |  | `ModuleLiteSerializer` (module.py:326, get many=True) |
+| `plane.api.views.issue.LabelDetailAPIEndpoint` | 1 | `LabelSerializer` |  | `LabelSerializer` (issue.py:1101, get)<br>`LabelCreateUpdateSerializer` (issue.py:1132, patch)<br>`LabelSerializer` (issue.py:1155, patch) |
+| `plane.api.views.issue.LabelListCreateAPIEndpoint` | 1 | `LabelSerializer` |  | `LabelCreateUpdateSerializer` (issue.py:992, post)<br>`LabelSerializer` (issue.py:1020, post)<br>`LabelSerializer` (issue.py:1066, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.api.views.issue.WorkspaceIssueAPIEndpoint` | 2 | `IssueSerializer` |  | `IssueSerializer` (issue.py:308, get fields=self.fields, expand=self.expand) |
+| `plane.api.views.member.ProjectMemberDetailAPIEndpoint` | 2 |  |  | `UserLiteSerializer` (member.py:214, get fields=member_fields(request, slug, UserLiteSerializer))<br>`ProjectMemberSerializer` (member.py:235, patch) |
+| `plane.api.views.member.ProjectMemberListCreateAPIEndpoint` | 2 |  |  | `UserLiteSerializer` (member.py:158, get many=True, fields=member_fields(request, slug, UserLiteSerializer))<br>`ProjectMemberSerializer` (member.py:176, post) |
+| `plane.api.views.member.ProjectMemberLiteAPIEndpoint` | 1 |  |  | `ProjectMemberLiteAPISerializer` (member.py:354, get many=True, fields=member_fields(request, slug, ProjectMemberLiteAPISerializer)) |
+| `plane.api.views.member.WorkspaceMemberAPIEndpoint` | 1 |  |  | `UserLiteSerializer` (member.py:105, get) |
+| `plane.api.views.member.WorkspaceMemberLiteAPIEndpoint` | 1 |  |  | `WorkspaceMemberLiteAPISerializer` (member.py:298, get many=True) |
+| `plane.api.views.module.ModuleArchiveUnarchiveAPIEndpoint` | 3 |  |  | `ModuleSerializer` (module.py:1070, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.api.views.module.ModuleDetailAPIEndpoint` | 1 | `ModuleSerializer` |  | `ModuleSerializer` (module.py:460, patch)<br>`ModuleUpdateSerializer` (module.py:467, patch)<br>`ModuleSerializer` (module.py:524, get fields=self.fields, expand=self.expand) |
+| `plane.api.views.module.ModuleIssueDetailAPIEndpoint` | 1 | `ModuleIssueSerializer` |  | `IssueSerializer` (module.py:901, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.api.views.module.ModuleIssueListCreateAPIEndpoint` | 1 | `ModuleIssueSerializer` |  | `IssueSerializer` (module.py:696, get many=True, fields=self.fields, expand=self.expand)<br>`ModuleIssueSerializer` (module.py:780, post many=True) |
+| `plane.api.views.module.ModuleListCreateAPIEndpoint` | 1 | `ModuleSerializer` |  | `ModuleCreateSerializer` (module.py:201, post)<br>`ModuleSerializer` (module.py:241, post)<br>`ModuleSerializer` (module.py:275, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.api.views.module.ModuleListLiteAPIEndpoint` | 1 | `ModuleLiteSerializer` |  | `ModuleLiteSerializer` (module.py:325, get many=True) |
 | `plane.api.views.project.ProjectArchiveUnarchiveAPIEndpoint` | 1 |  |  |  |
-| `plane.api.views.project.ProjectDetailAPIEndpoint` | 1 | `ProjectSerializer` |  | `ProjectSerializer` (project.py:526, get fields=self.fields, expand=self.expand)<br>`ProjectSerializer` (project.py:559, patch)<br>`ProjectUpdateSerializer` (project.py:569, patch)<br>`ProjectSerializer` (project.py:599, patch) |
-| `plane.api.views.project.ProjectListCreateAPIEndpoint` | 1 | `ProjectSerializer` |  | `ProjectSerializer` (project.py:206, get many=True, fields=self.fields, expand=self.expand)<br>`ProjectCreateSerializer` (project.py:237, post)<br>`ProjectSerializer` (project.py:307, post) |
-| `plane.api.views.project.ProjectListLiteAPIEndpoint` | 1 | `ProjectLiteSerializer` |  | `ProjectLiteSerializer` (project.py:430, get many=True) |
+| `plane.api.views.project.ProjectDetailAPIEndpoint` | 1 | `ProjectSerializer` |  | `ProjectSerializer` (project.py:558, get fields=self.fields, expand=self.expand)<br>`ProjectSerializer` (project.py:593, patch)<br>`ProjectUpdateSerializer` (project.py:603, patch)<br>`ProjectSerializer` (project.py:633, patch) |
+| `plane.api.views.project.ProjectListCreateAPIEndpoint` | 1 | `ProjectSerializer` |  | `ProjectSerializer` (project.py:216, get many=True, fields=self.fields, expand=self.expand)<br>`ProjectCreateSerializer` (project.py:249, post)<br>`ProjectSerializer` (project.py:337, post) |
+| `plane.api.views.project.ProjectListLiteAPIEndpoint` | 1 | `ProjectLiteSerializer` |  | `ProjectLiteSerializer` (project.py:461, get many=True) |
 | `plane.api.views.project.ProjectSummaryAPIEndpoint` | 1 |  |  |  |
-| `plane.api.views.state.StateDetailAPIEndpoint` | 1 | `StateSerializer` |  | `StateSerializer` (state.py:217, get fields=self.fields, expand=self.expand)<br>`StateSerializer` (state.py:290, patch) |
+| `plane.api.views.state.StateDetailAPIEndpoint` | 1 | `StateSerializer` |  | `StateSerializer` (state.py:219, get fields=self.fields, expand=self.expand)<br>`StateSerializer` (state.py:293, patch) |
 | `plane.api.views.state.StateListCreateAPIEndpoint` | 1 | `StateSerializer` |  | `StateSerializer` (state.py:93, post)<br>`StateSerializer` (state.py:164, get many=True, fields=self.fields, expand=self.expand) |
 | `plane.api.views.sticky.StickyViewSet` | 4 | `StickySerializer` |  | `StickySerializer` (sticky.py:50, create)<br>`StickySerializer` (sticky.py:75, list many=True)<br>`StickySerializer` (sticky.py:87, retrieve)<br>`StickySerializer` (sticky.py:98, partial_update) |
 | `plane.api.views.user.UserEndpoint` | 1 | `UserLiteSerializer` |  | `UserLiteSerializer` (user.py:40, get) |
@@ -5003,7 +5016,7 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.app.views.analytic.project_analytics.ProjectAdvanceAnalyticsChartEndpoint` | 1 |  |  |  |
 | `plane.app.views.analytic.project_analytics.ProjectAdvanceAnalyticsEndpoint` | 1 |  |  |  |
 | `plane.app.views.analytic.project_analytics.ProjectAdvanceAnalyticsStatsEndpoint` | 1 |  |  |  |
-| `plane.app.views.api.ApiTokenEndpoint` | 2 |  |  | `APITokenSerializer` (api.py:37, post)<br>`APITokenReadSerializer` (api.py:44, get many=True)<br>`APITokenReadSerializer` (api.py:48, get)<br>`APITokenSerializer` (api.py:58, patch) |
+| `plane.app.views.api.ApiTokenEndpoint` | 2 |  |  | `APITokenSerializer` (api.py:37, post)<br>`APITokenReadSerializer` (api.py:44, get many=True)<br>`APITokenReadSerializer` (api.py:48, get)<br>`APITokenSerializer` (api.py:58, patch)<br>`APITokenReadSerializer` (api.py:61, patch) |
 | `plane.app.views.asset.base.FileAssetEndpoint` | 2 |  |  | `FileAssetSerializer` (base.py:32, get many=True)<br>`FileAssetSerializer` (base.py:44, post) |
 | `plane.app.views.asset.base.FileAssetViewSet` | 1 |  |  |  |
 | `plane.app.views.asset.base.UserAssetsEndpoint` | 2 |  |  | `FileAssetSerializer` (base.py:90, get)<br>`FileAssetSerializer` (base.py:99, post) |
@@ -5022,74 +5035,74 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.app.views.cycle.base.CycleDateCheckEndpoint` | 1 |  |  |  |
 | `plane.app.views.cycle.base.CycleFavoriteViewSet` | 2 |  |  |  |
 | `plane.app.views.cycle.base.CycleProgressEndpoint` | 1 |  |  |  |
-| `plane.app.views.cycle.base.CycleUserPropertiesEndpoint` | 1 |  |  | `CycleUserPropertiesSerializer` (base.py:648, patch)<br>`CycleUserPropertiesSerializer` (base.py:659, get) |
-| `plane.app.views.cycle.base.CycleViewSet` | 2 | `CycleSerializer` |  | `CycleWriteSerializer` (base.py:276, create)<br>`CycleSerializer` (base.py:346, partial_update)<br>`CycleWriteSerializer` (base.py:360, partial_update) |
+| `plane.app.views.cycle.base.CycleUserPropertiesEndpoint` | 1 |  |  | `CycleUserPropertiesSerializer` (base.py:649, patch)<br>`CycleUserPropertiesSerializer` (base.py:660, get) |
+| `plane.app.views.cycle.base.CycleViewSet` | 2 | `CycleSerializer` |  | `CycleWriteSerializer` (base.py:277, create)<br>`CycleSerializer` (base.py:347, partial_update)<br>`CycleWriteSerializer` (base.py:361, partial_update) |
 | `plane.app.views.cycle.base.TransferCycleIssueEndpoint` | 1 |  |  |  |
 | `plane.app.views.cycle.issue.CycleIssueViewSet` | 2 | `CycleIssueSerializer` |  |  |
-| `plane.app.views.estimate.base.BulkEstimatePointEndpoint` | 2 | `EstimateSerializer` |  | `EstimateReadSerializer` (base.py:60, list many=True)<br>`EstimatePointSerializer` (base.py:78, create many=True)<br>`EstimateReadSerializer` (base.py:100, create)<br>`EstimateReadSerializer` (base.py:105, retrieve)<br>`EstimateReadSerializer` (base.py:143, partial_update) |
-| `plane.app.views.estimate.base.EstimatePointEndpoint` | 2 |  |  | `EstimatePointSerializer` (base.py:178, create)<br>`EstimatePointSerializer` (base.py:190, partial_update)<br>`EstimatePointSerializer` (base.py:266, destroy many=True) |
-| `plane.app.views.estimate.base.ProjectEstimatePointEndpoint` | 1 |  |  | `EstimatePointSerializer` (base.py:44, get many=True) |
+| `plane.app.views.estimate.base.BulkEstimatePointEndpoint` | 2 | `EstimateSerializer` |  | `EstimateReadSerializer` (base.py:61, list many=True)<br>`EstimatePointSerializer` (base.py:72, create many=True)<br>`EstimateReadSerializer` (base.py:103, create)<br>`EstimateReadSerializer` (base.py:108, retrieve)<br>`EstimateReadSerializer` (base.py:153, partial_update) |
+| `plane.app.views.estimate.base.EstimatePointEndpoint` | 2 |  |  | `EstimatePointSerializer` (base.py:190, create)<br>`EstimatePointSerializer` (base.py:202, partial_update)<br>`EstimatePointSerializer` (base.py:278, destroy many=True) |
+| `plane.app.views.estimate.base.ProjectEstimatePointEndpoint` | 1 |  |  | `EstimatePointSerializer` (base.py:45, get many=True) |
 | `plane.app.views.exporter.base.ExportIssuesEndpoint` | 1 | `ExporterHistorySerializer` |  | `ExporterHistorySerializer` (base.py:82, get many=True) |
 | `plane.app.views.external.base.GPTIntegrationEndpoint` | 1 |  |  | `ProjectLiteSerializer` (base.py:177, post)<br>`WorkspaceLiteSerializer` (base.py:178, post) |
 | `plane.app.views.external.base.UnsplashEndpoint` | 1 |  |  |  |
 | `plane.app.views.external.base.WorkspaceGPTIntegrationEndpoint` | 1 |  |  |  |
-| `plane.app.views.intake.base.IntakeIssueViewSet` | 4 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (base.py:226, list many=True)<br>`IssueCreateSerializer` (base.py:261, create)<br>`IntakeIssueDetailSerializer` (base.py:330, create)<br>`IssueDetailSerializer` (base.py:412, partial_update)<br>`IssueCreateSerializer` (base.py:414, partial_update)<br>`IntakeIssueSerializer` (base.py:428, partial_update)<br>`IntakeIssueSerializer` (base.py:429, partial_update)<br>`IntakeIssueDetailSerializer` (base.py:504, partial_update)<br>`IntakeIssueDetailSerializer` (base.py:551, retrieve) |
+| `plane.app.views.intake.base.IntakeIssueViewSet` | 4 | `IntakeIssueSerializer` |  | `IntakeIssueSerializer` (base.py:226, list many=True)<br>`IssueCreateSerializer` (base.py:261, create)<br>`IntakeIssueDetailSerializer` (base.py:330, create)<br>`IssueDetailSerializer` (base.py:417, partial_update)<br>`IssueCreateSerializer` (base.py:419, partial_update)<br>`IntakeIssueSerializer` (base.py:433, partial_update)<br>`IntakeIssueSerializer` (base.py:434, partial_update)<br>`IntakeIssueDetailSerializer` (base.py:509, partial_update)<br>`IntakeIssueDetailSerializer` (base.py:556, retrieve) |
 | `plane.app.views.intake.base.IntakeViewSet` | 4 | `IntakeSerializer` |  | `IntakeSerializer` (base.py:77, list) |
-| `plane.app.views.intake.base.IntakeWorkItemDescriptionVersionEndpoint` | 2 |  |  | `IssueDescriptionVersionDetailSerializer` (base.py:612, get) |
+| `plane.app.views.intake.base.IntakeWorkItemDescriptionVersionEndpoint` | 2 |  |  | `IssueDescriptionVersionDetailSerializer` (base.py:617, get) |
 | `plane.app.views.issue.activity.IssueActivityEndpoint` | 1 |  |  | `IssueActivitySerializer` (activity.py:89, get many=True)<br>`IssueCommentSerializer` (activity.py:93, get many=True)<br>`IssueActivitySerializer` (activity.py:98, get many=True)<br>`IssueCommentSerializer` (activity.py:99, get many=True) |
-| `plane.app.views.issue.archive.BulkArchiveIssuesEndpoint` | 1 |  |  | `IssueSerializer` (archive.py:334, post) |
-| `plane.app.views.issue.archive.IssueArchiveViewSet` | 2 | `IssueFlatSerializer` |  | `IssueDetailSerializer` (archive.py:253, retrieve expand=self.expand)<br>`IssueSerializer` (archive.py:270, archive)<br>`IssueSerializer` (archive.py:294, unarchive) |
+| `plane.app.views.issue.archive.BulkArchiveIssuesEndpoint` | 1 |  |  | `IssueSerializer` (archive.py:335, post) |
+| `plane.app.views.issue.archive.IssueArchiveViewSet` | 2 | `IssueFlatSerializer` |  | `IssueDetailSerializer` (archive.py:254, retrieve expand=self.expand)<br>`IssueSerializer` (archive.py:271, archive)<br>`IssueSerializer` (archive.py:295, unarchive) |
 | `plane.app.views.issue.attachment.IssueAttachmentEndpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (attachment.py:46, post)<br>`IssueAttachmentSerializer` (attachment.py:112, get many=True) |
 | `plane.app.views.issue.attachment.IssueAttachmentV2Endpoint` | 2 | `IssueAttachmentSerializer` |  | `IssueAttachmentSerializer` (attachment.py:174, post)<br>`IssueAttachmentSerializer` (attachment.py:240, get many=True)<br>`IssueAttachmentSerializer` (attachment.py:255, patch) |
 | `plane.app.views.issue.base.BulkDeleteIssuesEndpoint` | 1 |  |  |  |
 | `plane.app.views.issue.base.DeletedIssuesListViewSet` | 1 |  |  |  |
 | `plane.app.views.issue.base.IssueBulkUpdateDateEndpoint` | 1 |  |  |  |
-| `plane.app.views.issue.base.IssueDetailEndpoint` | 1 |  |  | `IssueListDetailSerializer` (base.py:1102, get many=True, fields=self.fields, expand=self.expand) |
-| `plane.app.views.issue.base.IssueDetailIdentifierEndpoint` | 1 |  |  | `IssueDetailSerializer` (base.py:1368, get expand=self.expand) |
-| `plane.app.views.issue.base.IssueListEndpoint` | 1 |  |  | `IssueSerializer` (base.py:174, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.app.views.issue.base.IssueDetailEndpoint` | 1 |  |  | `IssueListDetailSerializer` (base.py:1097, get many=True, fields=self.fields, expand=self.expand) |
+| `plane.app.views.issue.base.IssueDetailIdentifierEndpoint` | 1 |  |  | `IssueDetailSerializer` (base.py:1369, get expand=self.expand) |
+| `plane.app.views.issue.base.IssueListEndpoint` | 1 |  |  | `IssueSerializer` (base.py:175, get many=True, fields=self.fields, expand=self.expand) |
 | `plane.app.views.issue.base.IssueMetaEndpoint` | 1 |  |  |  |
 | `plane.app.views.issue.base.IssuePaginatedViewSet` | 1 |  |  |  |
-| `plane.app.views.issue.base.IssueViewSet` | 2 |  | apps/api/plane/app/views/issue/base.py:216 → `IssueCreateSerializer`, `IssueSerializer` | `IssueCreateSerializer` (base.py:409, create)<br>`IssueDetailSerializer` (base.py:625, retrieve expand=self.expand)<br>`IssueDetailSerializer` (base.py:678, partial_update)<br>`IssueCreateSerializer` (base.py:680, partial_update) |
-| `plane.app.views.issue.base.ProjectUserDisplayPropertyEndpoint` | 1 |  |  | `ProjectUserPropertySerializer` (base.py:759, patch)<br>`ProjectUserPropertySerializer` (base.py:771, get) |
-| `plane.app.views.issue.comment.CommentReactionViewSet` | 2 | `CommentReactionSerializer` |  | `CommentReactionSerializer` (comment.py:256, create) |
-| `plane.app.views.issue.comment.IssueCommentViewSet` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (comment.py:120, create)<br>`IssueCommentSerializer` (comment.py:154, partial_update)<br>`IssueCommentSerializer` (comment.py:155, partial_update)<br>`IssueCommentSerializer` (comment.py:190, destroy) |
-| `plane.app.views.issue.label.BulkCreateIssueLabelsEndpoint` | 1 |  |  | `LabelSerializer` (label.py:115, post many=True) |
-| `plane.app.views.issue.label.LabelViewSet` | 2 | `LabelSerializer` |  | `LabelSerializer` (label.py:46, create)<br>`LabelSerializer` (label.py:72, partial_update) |
+| `plane.app.views.issue.base.IssueViewSet` | 2 |  | apps/api/plane/app/views/issue/base.py:217 → `IssueCreateSerializer`, `IssueSerializer` | `IssueCreateSerializer` (base.py:410, create)<br>`IssueDetailSerializer` (base.py:627, retrieve expand=self.expand)<br>`IssueDetailSerializer` (base.py:685, partial_update)<br>`IssueCreateSerializer` (base.py:687, partial_update) |
+| `plane.app.views.issue.base.ProjectUserDisplayPropertyEndpoint` | 1 |  |  | `ProjectUserPropertySerializer` (base.py:772, patch)<br>`ProjectUserPropertySerializer` (base.py:780, get) |
+| `plane.app.views.issue.comment.CommentReactionViewSet` | 2 | `CommentReactionSerializer` |  | `CommentReactionSerializer` (comment.py:266, create) |
+| `plane.app.views.issue.comment.IssueCommentViewSet` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (comment.py:120, create)<br>`IssueCommentSerializer` (comment.py:159, partial_update)<br>`IssueCommentSerializer` (comment.py:160, partial_update)<br>`IssueCommentSerializer` (comment.py:200, destroy) |
+| `plane.app.views.issue.label.BulkCreateIssueLabelsEndpoint` | 1 |  |  | `LabelSerializer` (label.py:118, post many=True) |
+| `plane.app.views.issue.label.LabelViewSet` | 2 | `LabelSerializer` |  | `LabelSerializer` (label.py:49, create)<br>`LabelSerializer` (label.py:75, partial_update) |
 | `plane.app.views.issue.link.IssueLinkViewSet` | 2 | `IssueLinkSerializer` |  | `IssueLinkSerializer` (link.py:58, create)<br>`IssueLinkSerializer` (link.py:75, create)<br>`IssueLinkSerializer` (link.py:83, partial_update)<br>`IssueLinkSerializer` (link.py:87, partial_update)<br>`IssueLinkSerializer` (link.py:106, partial_update)<br>`IssueLinkSerializer` (link.py:113, destroy) |
 | `plane.app.views.issue.reaction.IssueReactionViewSet` | 2 | `IssueReactionSerializer` |  | `IssueReactionSerializer` (reaction.py:60, create) |
-| `plane.app.views.issue.relation.IssueRelationViewSet` | 2 | `IssueRelationSerializer` |  | `RelatedIssueSerializer` (relation.py:307, create many=True)<br>`IssueRelationSerializer` (relation.py:312, create many=True)<br>`IssueRelationSerializer` (relation.py:337, remove_relation) |
-| `plane.app.views.issue.sub_issue.SubIssuesEndpoint` | 1 |  |  | `IssueSerializer` (sub_issue.py:271, post many=True) |
+| `plane.app.views.issue.relation.IssueRelationViewSet` | 2 | `IssueRelationSerializer` |  | `RelatedIssueSerializer` (relation.py:312, create many=True)<br>`IssueRelationSerializer` (relation.py:317, create many=True)<br>`IssueRelationSerializer` (relation.py:346, remove_relation) |
+| `plane.app.views.issue.sub_issue.SubIssuesEndpoint` | 1 |  |  | `IssueSerializer` (sub_issue.py:299, post many=True) |
 | `plane.app.views.issue.subscriber.IssueSubscriberViewSet` | 3 | `IssueSubscriberSerializer` |  | `ProjectMemberLiteSerializer` (subscriber.py:77, list many=True)<br>`IssueSubscriberSerializer` (subscriber.py:106, subscribe) |
 | `plane.app.views.issue.version.IssueVersionEndpoint` | 2 |  |  | `IssueVersionDetailSerializer` (version.py:50, get) |
 | `plane.app.views.issue.version.WorkItemDescriptionVersionEndpoint` | 2 |  |  | `IssueDescriptionVersionDetailSerializer` (version.py:122, get) |
-| `plane.app.views.module.archive.ModuleArchiveUnarchiveEndpoint` | 3 |  |  | `ModuleDetailSerializer` (archive.py:318, get) |
+| `plane.app.views.module.archive.ModuleArchiveUnarchiveEndpoint` | 3 |  |  | `ModuleDetailSerializer` (archive.py:319, get) |
 | `plane.app.views.module.base.ModuleFavoriteViewSet` | 2 |  |  |  |
 | `plane.app.views.module.base.ModuleLinkViewSet` | 2 | `ModuleLinkSerializer` |  |  |
-| `plane.app.views.module.base.ModuleUserPropertiesEndpoint` | 1 |  |  | `ModuleUserPropertiesSerializer` (base.py:854, patch)<br>`ModuleUserPropertiesSerializer` (base.py:865, get) |
-| `plane.app.views.module.base.ModuleViewSet` | 2 |  | apps/api/plane/app/views/module/base.py:76 → `ModuleSerializer`, `ModuleWriteSerializer` | `ModuleWriteSerializer` (base.py:298, create)<br>`ModuleSerializer` (base.py:358, list many=True, fields=self.fields)<br>`ModuleDetailSerializer` (base.py:425, retrieve)<br>`ModuleSerializer` (base.py:669, partial_update)<br>`ModuleWriteSerializer` (base.py:670, partial_update) |
+| `plane.app.views.module.base.ModuleUserPropertiesEndpoint` | 1 |  |  | `ModuleUserPropertiesSerializer` (base.py:855, patch)<br>`ModuleUserPropertiesSerializer` (base.py:866, get) |
+| `plane.app.views.module.base.ModuleViewSet` | 2 |  | apps/api/plane/app/views/module/base.py:77 → `ModuleSerializer`, `ModuleWriteSerializer` | `ModuleWriteSerializer` (base.py:299, create)<br>`ModuleSerializer` (base.py:359, list many=True, fields=self.fields)<br>`ModuleDetailSerializer` (base.py:426, retrieve)<br>`ModuleSerializer` (base.py:670, partial_update)<br>`ModuleWriteSerializer` (base.py:671, partial_update) |
 | `plane.app.views.module.issue.ModuleIssueViewSet` | 3 | `ModuleIssueSerializer` |  |  |
 | `plane.app.views.notification.base.MarkAllReadNotificationViewSet` | 1 |  |  |  |
 | `plane.app.views.notification.base.NotificationViewSet` | 4 | `NotificationSerializer` |  | `NotificationSerializer` (base.py:150, list many=True)<br>`NotificationSerializer` (base.py:153, list many=True)<br>`NotificationSerializer` (base.py:161, partial_update)<br>`NotificationSerializer` (base.py:173, mark_read)<br>`NotificationSerializer` (base.py:181, mark_unread)<br>`NotificationSerializer` (base.py:189, archive)<br>`NotificationSerializer` (base.py:197, unarchive) |
 | `plane.app.views.notification.base.UnreadNotificationEndpoint` | 1 |  |  |  |
 | `plane.app.views.notification.base.UserNotificationPreferenceEndpoint` | 1 | `UserNotificationPreferenceSerializer` |  | `UserNotificationPreferenceSerializer` (base.py:303, get)<br>`UserNotificationPreferenceSerializer` (base.py:309, patch) |
-| `plane.app.views.page.base.PageDuplicateEndpoint` | 1 |  |  | `PageDetailSerializer` (base.py:635, post) |
+| `plane.app.views.page.base.PageDuplicateEndpoint` | 1 |  |  | `PageDetailSerializer` (base.py:606, post) |
 | `plane.app.views.page.base.PageFavoriteViewSet` | 1 |  |  |  |
-| `plane.app.views.page.base.PageViewSet` | 6 | `PageSerializer` |  | `PageSerializer` (base.py:146, create)<br>`PageDetailSerializer` (base.py:166, create)<br>`PageDetailSerializer` (base.py:198, partial_update)<br>`PageDetailSerializer` (base.py:229, retrieve)<br>`PageSerializer` (base.py:300, list many=True) |
-| `plane.app.views.page.base.PagesDescriptionViewSet` | 1 |  |  | `PageBinaryUpdateSerializer` (base.py:552, partial_update) |
+| `plane.app.views.page.base.PageViewSet` | 6 | `PageSerializer` |  | `PageSerializer` (base.py:128, create)<br>`PageDetailSerializer` (base.py:148, create)<br>`PageDetailSerializer` (base.py:171, partial_update)<br>`PageDetailSerializer` (base.py:202, retrieve)<br>`PageSerializer` (base.py:285, list many=True) |
+| `plane.app.views.page.base.PagesDescriptionViewSet` | 1 |  |  | `PageBinaryUpdateSerializer` (base.py:523, partial_update) |
 | `plane.app.views.page.live.PageLiveAccessEndpoint` | 1 |  |  |  |
 | `plane.app.views.page.version.PageVersionEndpoint` | 2 |  |  | `PageVersionDetailSerializer` (version.py:41, get)<br>`PageVersionSerializer` (version.py:52, get many=True) |
-| `plane.app.views.project.base.DeployBoardViewSet` | 2 | `DeployBoardSerializer` |  | `DeployBoardSerializer` (base.py:560, list)<br>`DeployBoardSerializer` (base.py:600, create) |
+| `plane.app.views.project.base.DeployBoardViewSet` | 2 | `DeployBoardSerializer` |  | `DeployBoardSerializer` (base.py:570, list)<br>`DeployBoardSerializer` (base.py:613, create) |
 | `plane.app.views.project.base.ProjectArchiveUnarchiveEndpoint` | 1 |  |  |  |
 | `plane.app.views.project.base.ProjectFavoritesViewSet` | 2 |  |  |  |
 | `plane.app.views.project.base.ProjectIdentifierEndpoint` | 1 |  |  |  |
 | `plane.app.views.project.base.ProjectUserViewsEndpoint` | 1 |  |  |  |
-| `plane.app.views.project.base.ProjectViewSet` | 3 | `ProjectListSerializer` |  | `ProjectListSerializer` (base.py:140, list_detail many=True)<br>`ProjectListSerializer` (base.py:143, list_detail many=True, fields=fields if fields else None)<br>`ProjectListSerializer` (base.py:255, retrieve)<br>`ProjectSerializer` (base.py:262, create)<br>`ProjectListSerializer` (base.py:311, create)<br>`ProjectSerializer` (base.py:343, partial_update)<br>`ProjectSerializer` (base.py:350, partial_update)<br>`ProjectListSerializer` (base.py:379, partial_update) |
+| `plane.app.views.project.base.ProjectViewSet` | 3 | `ProjectListSerializer` |  | `ProjectListSerializer` (base.py:140, list_detail many=True)<br>`ProjectListSerializer` (base.py:143, list_detail many=True, fields=fields if fields else None)<br>`ProjectListSerializer` (base.py:255, retrieve)<br>`ProjectSerializer` (base.py:262, create)<br>`ProjectListSerializer` (base.py:321, create)<br>`ProjectSerializer` (base.py:353, partial_update)<br>`ProjectSerializer` (base.py:360, partial_update)<br>`ProjectListSerializer` (base.py:389, partial_update) |
 | `plane.app.views.project.invite.ProjectInvitationsViewset` | 2 | `ProjectMemberInviteSerializer` |  |  |
 | `plane.app.views.project.invite.ProjectJoinEndpoint` | 1 |  |  | `ProjectMemberInvitePublicSerializer` (invite.py:304, get) |
 | `plane.app.views.project.invite.UserProjectInvitationsViewset` | 1 | `ProjectMemberInviteSerializer` |  |  |
-| `plane.app.views.project.member.ProjectMemberPreferenceEndpoint` | 1 |  |  | `ProjectMemberPreferenceSerializer` (member.py:426, patch)<br>`ProjectMemberPreferenceSerializer` (member.py:444, get) |
-| `plane.app.views.project.member.ProjectMemberUserEndpoint` | 1 |  |  | `ProjectMemberSerializer` (member.py:386, get) |
-| `plane.app.views.project.member.ProjectMemberViewSet` | 3 | `ProjectMemberAdminSerializer` |  | `ProjectMemberRoleSerializer` (member.py:162, create many=True)<br>`ProjectMemberRoleSerializer` (member.py:178, list fields=('id', 'member', 'role', 'original_role', 'created_at'), many=True)<br>`ProjectMemberAdminSerializer` (member.py:211, retrieve)<br>`ProjectMemberRoleSerializer` (member.py:213, retrieve fields=('id', 'member', 'role', 'original_role', 'created_at'))<br>`ProjectMemberSerializer` (member.py:307, partial_update) |
+| `plane.app.views.project.member.ProjectMemberPreferenceEndpoint` | 1 |  |  | `ProjectMemberPreferenceSerializer` (member.py:462, patch)<br>`ProjectMemberPreferenceSerializer` (member.py:480, get) |
+| `plane.app.views.project.member.ProjectMemberUserEndpoint` | 1 |  |  | `ProjectMemberSerializer` (member.py:422, get) |
+| `plane.app.views.project.member.ProjectMemberViewSet` | 3 | `ProjectMemberAdminSerializer` |  | `ProjectMemberRoleSerializer` (member.py:198, create many=True)<br>`ProjectMemberRoleSerializer` (member.py:214, list fields=('id', 'member', 'role', 'original_role', 'created_at'), many=True)<br>`ProjectMemberAdminSerializer` (member.py:247, retrieve)<br>`ProjectMemberRoleSerializer` (member.py:249, retrieve fields=('id', 'member', 'role', 'original_role', 'created_at'))<br>`ProjectMemberSerializer` (member.py:343, partial_update) |
 | `plane.app.views.project.member.UserProjectRolesEndpoint` | 1 |  |  |  |
 | `plane.app.views.search.base.GlobalSearchEndpoint` | 1 |  |  |  |
 | `plane.app.views.search.base.SearchEndpoint` | 1 |  |  |  |
@@ -5097,17 +5110,17 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.app.views.state.base.IntakeStateEndpoint` | 1 |  |  | `StateSerializer` (base.py:161, get) |
 | `plane.app.views.state.base.StateViewSet` | 3 | `StateSerializer` |  | `StateSerializer` (base.py:60, create)<br>`StateSerializer` (base.py:77, partial_update)<br>`StateSerializer` (base.py:92, list many=True) |
 | `plane.app.views.timezone.base.TimezoneEndpoint` | 1 |  |  |  |
-| `plane.app.views.user.base.AccountEndpoint` | 2 |  |  | `AccountSerializer` (base.py:429, get)<br>`AccountSerializer` (base.py:433, get many=True) |
-| `plane.app.views.user.base.ProfileEndpoint` | 1 |  |  | `ProfileSerializer` (base.py:447, get)<br>`ProfileSerializer` (base.py:452, patch) |
+| `plane.app.views.user.base.AccountEndpoint` | 2 |  |  | `AccountSerializer` (base.py:447, get)<br>`AccountSerializer` (base.py:451, get many=True) |
+| `plane.app.views.user.base.ProfileEndpoint` | 1 |  |  | `ProfileSerializer` (base.py:465, get)<br>`ProfileSerializer` (base.py:470, patch) |
 | `plane.app.views.user.base.UpdateUserOnBoardedEndpoint` | 1 |  |  |  |
 | `plane.app.views.user.base.UpdateUserTourCompletedEndpoint` | 1 |  |  |  |
-| `plane.app.views.user.base.UserActivityEndpoint` | 1 |  |  | `IssueActivitySerializer` (base.py:421, get many=True) |
-| `plane.app.views.user.base.UserEndpoint` | 5 | `UserSerializer` |  | `UserMeSerializer` (base.py:85, retrieve)<br>`UserMeSettingsSerializer` (base.py:91, retrieve_user_settings)<br>`UserMeSerializer` (base.py:275, update_email) |
-| `plane.app.views.user.base.UserSessionEndpoint` | 1 |  |  | `UserMeSerializer` (base.py:383, get) |
+| `plane.app.views.user.base.UserActivityEndpoint` | 1 |  |  | `IssueActivitySerializer` (base.py:439, get many=True) |
+| `plane.app.views.user.base.UserEndpoint` | 5 | `UserSerializer` |  | `UserMeSerializer` (base.py:90, retrieve)<br>`UserMeSettingsSerializer` (base.py:96, retrieve_user_settings)<br>`UserMeSerializer` (base.py:292, update_email) |
+| `plane.app.views.user.base.UserSessionEndpoint` | 1 |  |  | `UserMeSerializer` (base.py:400, get) |
 | `plane.app.views.view.base.IssueViewFavoriteViewSet` | 2 |  |  |  |
-| `plane.app.views.view.base.IssueViewViewSet` | 2 | `IssueViewSerializer` |  | `IssueViewSerializer` (base.py:347, list many=True, fields=fields if fields else None)<br>`IssueViewSerializer` (base.py:375, retrieve)<br>`IssueViewSerializer` (base.py:400, partial_update) |
-| `plane.app.views.view.base.WorkspaceViewIssuesViewSet` | 1 |  |  | `ViewIssueListSerializer` (base.py:286, list many=True) |
-| `plane.app.views.view.base.WorkspaceViewViewSet` | 2 | `IssueViewSerializer` |  | `IssueViewSerializer` (base.py:90, list many=True, fields=fields if fields else None)<br>`IssueViewSerializer` (base.py:108, partial_update)<br>`IssueViewSerializer` (base.py:139, retrieve) |
+| `plane.app.views.view.base.IssueViewViewSet` | 2 | `IssueViewSerializer` |  | `IssueViewSerializer` (base.py:349, list many=True, fields=fields if fields else None)<br>`IssueViewSerializer` (base.py:377, retrieve)<br>`IssueViewSerializer` (base.py:402, partial_update) |
+| `plane.app.views.view.base.WorkspaceViewIssuesViewSet` | 1 |  |  | `ViewIssueListSerializer` (base.py:288, list many=True) |
+| `plane.app.views.view.base.WorkspaceViewViewSet` | 2 | `IssueViewSerializer` |  | `IssueViewSerializer` (base.py:90, list many=True, fields=fields if fields else None)<br>`IssueViewSerializer` (base.py:110, partial_update)<br>`IssueViewSerializer` (base.py:141, retrieve) |
 | `plane.app.views.webhook.base.WebhookEndpoint` | 2 |  |  | `WebhookSerializer` (base.py:25, post)<br>`WebhookSerializer` (base.py:45, get fields=('id', 'url', 'is_active', 'created_at', 'updated_at', 'project', 'issue', 'cycle', 'module', 'issue_comment'), many=True)<br>`WebhookSerializer` (base.py:64, get fields=('id', 'url', 'is_active', 'created_at', 'updated_at', 'project', 'issue', 'cycle', 'module', 'issue_comment'))<br>`WebhookSerializer` (base.py:84, patch fields=('id', 'url', 'is_active', 'created_at', 'updated_at', 'project', 'issue', 'cycle', 'module', 'issue_comment')) |
 | `plane.app.views.webhook.base.WebhookLogsEndpoint` | 1 |  |  | `WebhookLogSerializer` (base.py:128, get many=True) |
 | `plane.app.views.webhook.base.WebhookSecretRegenerateEndpoint` | 1 |  |  | `WebhookSerializer` (base.py:120, post) |
@@ -5116,16 +5129,16 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.app.views.workspace.base.UserWorkspaceDashboardEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.base.WorkSpaceAvailabilityCheckEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.base.WorkSpaceViewSet` | 2 | `WorkSpaceSerializer` |  | `WorkSpaceSerializer` (base.py:99, create) |
-| `plane.app.views.workspace.base.WorkspaceThemeViewSet` | 2 | `WorkspaceThemeSerializer` |  | `WorkspaceThemeSerializer` (base.py:333, create) |
+| `plane.app.views.workspace.base.WorkspaceThemeViewSet` | 2 | `WorkspaceThemeSerializer` |  | `WorkspaceThemeSerializer` (base.py:335, create) |
 | `plane.app.views.workspace.cycle.WorkspaceCyclesEndpoint` | 1 |  |  | `CycleSerializer` (cycle.py:108, get many=True) |
-| `plane.app.views.workspace.draft.WorkspaceDraftIssueViewSet` | 3 |  |  | `DraftIssueSerializer` (draft.py:129, list many=True)<br>`DraftIssueCreateSerializer` (draft.py:143, create)<br>`DraftIssueCreateSerializer` (draft.py:206, partial_update)<br>`DraftIssueDetailSerializer` (draft.py:233, retrieve)<br>`IssueCreateSerializer` (draft.py:275, create_draft_to_issue) |
-| `plane.app.views.workspace.estimate.WorkspaceEstimatesEndpoint` | 1 |  |  | `WorkspaceEstimateSerializer` (estimate.py:32, get many=True) |
+| `plane.app.views.workspace.draft.WorkspaceDraftIssueViewSet` | 3 |  |  | `DraftIssueSerializer` (draft.py:129, list many=True)<br>`DraftIssueCreateSerializer` (draft.py:143, create)<br>`DraftIssueCreateSerializer` (draft.py:206, partial_update)<br>`DraftIssueDetailSerializer` (draft.py:233, retrieve)<br>`IssueCreateSerializer` (draft.py:281, create_draft_to_issue) |
+| `plane.app.views.workspace.estimate.WorkspaceEstimatesEndpoint` | 1 |  |  | `WorkspaceEstimateSerializer` (estimate.py:47, get many=True) |
 | `plane.app.views.workspace.favorite.WorkspaceFavoriteEndpoint` | 2 |  |  | `UserFavoriteSerializer` (favorite.py:35, get many=True)<br>`UserFavoriteSerializer` (favorite.py:54, post)<br>`UserFavoriteSerializer` (favorite.py:58, post)<br>`UserFavoriteSerializer` (favorite.py:83, patch) |
 | `plane.app.views.workspace.favorite.WorkspaceFavoriteGroupEndpoint` | 1 |  |  | `UserFavoriteSerializer` (favorite.py:107, get many=True) |
 | `plane.app.views.workspace.home.WorkspaceHomePreferenceViewSet` | 2 |  | apps/api/plane/app/views/workspace/home.py:20 → `WorkspaceHomePreferenceSerializer` | `WorkspaceHomePreferenceSerializer` (home.py:72, patch) |
 | `plane.app.views.workspace.invite.UserWorkspaceInvitationsViewSet` | 1 | `WorkSpaceMemberInviteSerializer` |  |  |
-| `plane.app.views.workspace.invite.WorkspaceInvitationsViewset` | 2 | `WorkSpaceMemberInviteSerializer` |  | `WorkSpaceMemberSerializer` (invite.py:82, create many=True)<br>`WorkSpaceMemberInviteSerializer` (invite.py:139, partial_update) |
-| `plane.app.views.workspace.invite.WorkspaceJoinEndpoint` | 1 |  |  | `WorkSpaceMemberInvitePublicSerializer` (invite.py:255, get) |
+| `plane.app.views.workspace.invite.WorkspaceInvitationsViewset` | 2 | `WorkSpaceMemberInviteSerializer` | apps/api/plane/app/views/workspace/invite.py:53 → `WorkSpaceMemberInvitePublicSerializer`, `WorkSpaceMemberInviteSerializer` | `WorkSpaceMemberSerializer` (invite.py:100, create many=True)<br>`WorkSpaceMemberInviteSerializer` (invite.py:157, partial_update) |
+| `plane.app.views.workspace.invite.WorkspaceJoinEndpoint` | 1 |  |  | `WorkSpaceMemberInvitePublicSerializer` (invite.py:279, get) |
 | `plane.app.views.workspace.label.WorkspaceLabelsEndpoint` | 1 |  |  | `LabelSerializer` (label.py:29, get many=True) |
 | `plane.app.views.workspace.member.WorkSpaceMemberViewSet` | 3 | `WorkspaceMemberAdminSerializer` |  | `WorkspaceMemberAdminSerializer` (member.py:72, list fields=NON_GUEST_FIELDS, many=True)<br>`WorkSpaceMemberSerializer` (member.py:74, list fields=('id', 'member', 'role'), many=True)<br>`WorkspaceMemberAdminSerializer` (member.py:91, retrieve fields=NON_GUEST_FIELDS)<br>`WorkSpaceMemberSerializer` (member.py:93, retrieve fields=('id', 'member', 'role'))<br>`WorkSpaceMemberSerializer` (member.py:115, partial_update)<br>`WorkSpaceMemberSerializer` (member.py:139, partial_update) |
 | `plane.app.views.workspace.member.WorkspaceMemberUserEndpoint` | 1 |  |  | `WorkspaceMemberMeSerializer` (member.py:250, get) |
@@ -5139,7 +5152,7 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.app.views.workspace.user.UserActivityGraphEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.user.UserIssueCompletedGraphEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.user.UserLastProjectWithWorkspaceEndpoint` | 1 |  |  | `WorkSpaceSerializer` (user.py:98, get)<br>`ProjectMemberSerializer` (user.py:104, get many=True) |
-| `plane.app.views.workspace.user.WorkspaceUserActivityEndpoint` | 1 |  |  | `IssueActivitySerializer` (user.py:434, get many=True) |
+| `plane.app.views.workspace.user.WorkspaceUserActivityEndpoint` | 1 |  |  | `IssueActivitySerializer` (user.py:436, get many=True) |
 | `plane.app.views.workspace.user.WorkspaceUserProfileEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.user.WorkspaceUserProfileIssuesEndpoint` | 1 |  |  |  |
 | `plane.app.views.workspace.user.WorkspaceUserProfileStatsEndpoint` | 1 |  |  |  |
@@ -5199,12 +5212,12 @@ Every unique view in `routes.json`. `serializer_class` is the class attribute; `
 | `plane.space.views.asset.EntityAssetEndpoint` | 2 |  |  |  |
 | `plane.space.views.asset.EntityBulkAssetEndpoint` | 1 |  |  |  |
 | `plane.space.views.cycle.ProjectCyclesEndpoint` | 1 |  |  |  |
-| `plane.space.views.intake.IntakeIssuePublicViewSet` | 3 | `IntakeIssueSerializer` |  | `IssueStateIntakeSerializer` (intake.py:105, list many=True)<br>`IssueStateIntakeSerializer` (intake.py:186, create)<br>`IssueCreateSerializer` (intake.py:225, partial_update)<br>`IssueSerializer` (intake.py:243, partial_update)<br>`IssueStateIntakeSerializer` (intake.py:269, retrieve) |
-| `plane.space.views.issue.CommentReactionPublicViewSet` | 2 | `CommentReactionSerializer` |  | `CommentReactionSerializer` (issue.py:532, create) |
-| `plane.space.views.issue.IssueCommentPublicViewSet` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:304, create)<br>`IssueCommentSerializer` (issue.py:352, partial_update)<br>`IssueCommentSerializer` (issue.py:353, partial_update)<br>`IssueCommentSerializer` (issue.py:391, destroy) |
-| `plane.space.views.issue.IssueReactionPublicViewSet` | 2 | `IssueReactionSerializer` |  | `IssueReactionSerializer` (issue.py:435, create) |
+| `plane.space.views.intake.IntakeIssuePublicViewSet` | 3 | `IntakeIssueSerializer` |  | `IssueStateIntakeSerializer` (intake.py:110, list many=True)<br>`IssueStateIntakeSerializer` (intake.py:195, create)<br>`IssueCreateSerializer` (intake.py:234, partial_update)<br>`IssueSerializer` (intake.py:252, partial_update)<br>`IssueStateIntakeSerializer` (intake.py:281, retrieve) |
+| `plane.space.views.issue.CommentReactionPublicViewSet` | 2 | `CommentReactionSerializer` |  | `CommentReactionSerializer` (issue.py:541, create) |
+| `plane.space.views.issue.IssueCommentPublicViewSet` | 2 | `IssueCommentSerializer` |  | `IssueCommentSerializer` (issue.py:312, create)<br>`IssueCommentSerializer` (issue.py:360, partial_update)<br>`IssueCommentSerializer` (issue.py:361, partial_update)<br>`IssueCommentSerializer` (issue.py:399, destroy) |
+| `plane.space.views.issue.IssueReactionPublicViewSet` | 2 | `IssueReactionSerializer` |  | `IssueReactionSerializer` (issue.py:443, create) |
 | `plane.space.views.issue.IssueRetrievePublicEndpoint` | 1 |  |  |  |
-| `plane.space.views.issue.IssueVotePublicViewSet` | 1 | `IssueVoteSerializer` |  | `IssueVoteSerializer` (issue.py:662, create) |
+| `plane.space.views.issue.IssueVotePublicViewSet` | 1 | `IssueVoteSerializer` | apps/api/plane/space/views/issue.py:616 → `IssueVoteListPublicSerializer`, `IssueVoteSerializer` | `IssueVoteSerializer` (issue.py:678, create) |
 | `plane.space.views.issue.ProjectIssuesPublicEndpoint` | 1 |  |  |  |
 | `plane.space.views.label.ProjectLabelsEndpoint` | 1 |  |  |  |
 | `plane.space.views.meta.ProjectMetaDataEndpoint` | 1 |  |  | `ProjectLiteSerializer` (meta.py:31, get) |

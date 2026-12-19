@@ -1020,8 +1020,8 @@ pub(crate) async fn points_chart(
             .map_err(ViewError::from)?;
         let mut sum = 0.0_f64;
         for row in &rows {
-            let value: f64 = row.try_get(0).map_err(ViewError::from)?;
-            sum += value;
+            let value: Option<String> = row.try_get(0).map_err(ViewError::from)?;
+            sum += plane_core::estimate::estimate_to_float(value.as_deref().unwrap_or(""));
         }
         (sum, !rows.is_empty())
     };
@@ -1045,9 +1045,12 @@ pub(crate) async fn points_chart(
         let mut out: Vec<(NaiveDate, f64)> = Vec::with_capacity(rows.len());
         for row in &rows {
             let date: Option<NaiveDate> = row.try_get(0).map_err(ViewError::from)?;
-            let value: f64 = row.try_get(1).map_err(ViewError::from)?;
+            let value: Option<String> = row.try_get(1).map_err(ViewError::from)?;
             if let Some(date) = date {
-                out.push((date, value));
+                out.push((
+                    date,
+                    plane_core::estimate::estimate_to_float(value.as_deref().unwrap_or("")),
+                ));
             }
         }
         out

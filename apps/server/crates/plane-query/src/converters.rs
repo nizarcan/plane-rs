@@ -79,22 +79,27 @@ fn valid_value(field: &str, value: &str) -> bool {
 }
 
 /// The subset of `dateutil.parser.parse` the converter needs: an ISO date, an
-/// ISO datetime, or `YYYY/MM/DD`. `dateutil` accepts far more; a saved view
-/// with a more exotic value is dropped, which is what non-strict mode does with
-/// a value it cannot validate.
+/// ISO datetime, `YYYY/MM/DD` or `M/D/YYYY`. `dateutil` accepts far more; a
+/// saved view with a more exotic value is dropped, which is what non-strict
+/// mode does with a value it cannot validate.
 fn parse_flexible_date(value: &str) -> Option<String> {
+    parse_flexible_date_value(value).map(|_| value.trim().to_owned())
+}
+
+/// The calendar date `dateutil_parse(value).date()` yields, used for the
+/// chronological ordering of range endpoints (`converters.py:309-316`).
+fn parse_flexible_date_value(value: &str) -> Option<chrono::NaiveDate> {
     let trimmed = value.trim();
-    if chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok() {
-        return Some(trimmed.to_owned());
+    for format in ["%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y"] {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, format) {
+            return Some(date);
+        }
     }
-    if chrono::NaiveDate::parse_from_str(trimmed, "%Y/%m/%d").is_ok() {
-        return Some(trimmed.to_owned());
+    if let Ok(datetime) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(datetime.date_naive());
     }
-    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok() {
-        return Some(trimmed.to_owned());
-    }
-    if chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S").is_ok() {
-        return Some(trimmed.to_owned());
+    if let Ok(datetime) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return Some(datetime.date());
     }
     None
 }
@@ -122,8 +127,8 @@ fn convert_date_value(field: &str, values: &[String]) -> Option<(&'static str, J
         return None;
     }
     let mut exact: Vec<String> = Vec::new();
-    let mut after: Vec<String> = Vec::new();
-    let mut before: Vec<String> = Vec::new();
+    let mut after: Vec<chrono::NaiveDate> = Vec::new();
+    let mut before: Vec<chrono::NaiveDate> = Vec::new();
     for value in values {
         match value.split_once(';') {
             None => {
@@ -132,7 +137,7 @@ fn convert_date_value(field: &str, values: &[String]) -> Option<(&'static str, J
                 }
             }
             Some((date_part, direction)) => {
-                let Some(parsed) = parse_flexible_date(date_part) else {
+                let Some(parsed) = parse_flexible_date_value(date_part) else {
                     continue;
                 };
                 match direction {
@@ -145,9 +150,18 @@ fn convert_date_value(field: &str, values: &[String]) -> Option<(&'static str, J
     }
     let _ = field;
     if after.len() == 1 && before.len() == 1 && exact.is_empty() {
-        let start = after[0].clone().min(before[0].clone());
-        let end = after[0].clone().max(before[0].clone());
-        return Some(("range", Json::String(format!("{start},{end}"))));
+        // Parse to dates so comparison is chronological, not lexicographic
+        // (`converters.py:309-316`).
+        let start = after[0].min(before[0]);
+        let end = after[0].max(before[0]);
+        return Some((
+            "range",
+            Json::String(format!(
+                "{},{}",
+                start.format("%Y-%m-%d"),
+                end.format("%Y-%m-%d")
+            )),
+        ));
     }
     if exact.len() == 1 && after.is_empty() && before.is_empty() {
         return Some(("exact", Json::String(exact.remove(0))));
@@ -279,6 +293,20 @@ mod tests {
         assert_eq!(
             converted,
             serde_json::json!({"start_date__range": "2025-01-01,2025-12-31"})
+        );
+    }
+
+    #[test]
+    fn ranges_order_dates_chronologically() {
+        // `M/D/YYYY` is accepted by dateutil; lexical min/max would reverse
+        // the range (`converters.py:309-316`).
+        let converted = convert(&pairs(&[(
+            "start_date",
+            serde_json::json!(["12/31/2024;after", "1/1/2025;before"]),
+        )]));
+        assert_eq!(
+            converted,
+            serde_json::json!({"start_date__range": "2024-12-31,2025-01-01"})
         );
     }
 

@@ -45,11 +45,11 @@
 //!
 //! # Ported Python details
 //!
-//! * `create_payload`'s `if not data.get("actor_id", {})…` guard
-//!   (`:120-126`) reads the literal key `"actor_id"`, never the actor it just
-//!   wrote, so `activity_time` is assigned on every change and the last one
-//!   wins. When both values are empty the actor key may not exist and the
-//!   assignment raises `KeyError`, failing the task: ported.
+//! * `create_payload`'s `if not data.get(actor_id, {}).get("activity_time",
+//!   False)` guard (`:124-129`) reads the actor it just wrote, so each actor
+//!   keeps the timestamp of their first activity in the batch. When both
+//!   values are empty the actor key may not exist and the assignment raises
+//!   `KeyError`, failing the task: ported.
 //! * `str(None)` is `"None"`, which is **truthy** and therefore stored as a
 //!   value (`:95-96`); `create_payload` receives `str(...)`-ed log values.
 //! * `issue.project.identifier`/`issue.project.workspace.slug` are lazy
@@ -153,31 +153,36 @@ async fn stack_email_notification(
             None => receivers.push((row.receiver_id, vec![row])),
         }
     }
+    let mut emails_to_send: Vec<(Option<Uuid>, TaskArg, String, Vec<Uuid>)> = Vec::new();
     for (receiver_id, group) in &receivers {
         // `payload.setdefault(entity_identifier, {}).setdefault(str(triggered_by_id), []).append(data)`
         let mut payload: GroupedPayload = Vec::new();
-        let mut ids: Vec<Uuid> = Vec::new();
+        // Per-issue log ids, so each email marks only its own issue's logs as
+        // sent (`email_notification_task.py:66-67,77-82`).
+        let mut ids_by_issue: Vec<Vec<Uuid>> = Vec::new();
         for row in group {
-            let issue = match payload
-                .iter_mut()
-                .find(|(issue, _)| *issue == row.entity_identifier)
+            let issue_index = match payload
+                .iter()
+                .position(|(issue, _)| *issue == row.entity_identifier)
             {
-                Some((_, actors)) => actors,
+                Some(index) => index,
                 None => {
                     payload.push((row.entity_identifier, Vec::new()));
-                    &mut payload.last_mut().expect("just pushed").1
+                    ids_by_issue.push(Vec::new());
+                    payload.len() - 1
                 }
             };
             let actor = row.triggered_by_id.hyphenated().to_string();
-            match issue.iter_mut().find(|(id, _)| *id == actor) {
+            let actors = &mut payload[issue_index].1;
+            match actors.iter_mut().find(|(id, _)| *id == actor) {
                 Some((_, values)) => values.push(row.data.clone()),
-                None => issue.push((actor, vec![row.data.clone()])),
+                None => actors.push((actor, vec![row.data.clone()])),
             }
             processed.push(row.id);
-            ids.push(row.id);
+            ids_by_issue[issue_index].push(row.id);
         }
         let receiver = receiver_id.hyphenated().to_string();
-        for (issue_id, actors) in payload {
+        for ((issue_id, actors), ids) in payload.into_iter().zip(ids_by_issue) {
             let notification_data = TaskArg::map(
                 actors
                     .into_iter()
@@ -186,12 +191,18 @@ async fn stack_email_notification(
                     })
                     .collect::<Vec<_>>(),
             );
-            let message = send_message(issue_id, notification_data, &receiver, &ids);
-            let enqueued = Job::from_message(&message);
-            publish_or_enqueue(context, &**job.client, SEND, &message, enqueued).await?;
+            emails_to_send.push((issue_id, notification_data, receiver.clone(), ids));
         }
     }
+    // Mark the logs processed before dispatching, so this update never races
+    // the send tasks' `sent_at` updates on the same rows
+    // (`email_notification_task.py:82-85`).
     stamp_processed(&job.client, &processed).await?;
+    for (issue_id, notification_data, receiver, ids) in emails_to_send {
+        let message = send_message(issue_id, notification_data, &receiver, &ids);
+        let enqueued = Job::from_message(&message);
+        publish_or_enqueue(context, &**job.client, SEND, &message, enqueued).await?;
+    }
     Ok(())
 }
 
@@ -719,20 +730,26 @@ fn create_payload(notification_data: &PyValue) -> Result<ActorChanges, String> {
                     items.push(Value::String(new_value));
                 }
             }
-            // The guard reads the literal `"actor_id"` key (`:120`), so it is
-            // always true for a real actor; a missing actor entry is the
-            // `KeyError` Python raises when both values were empty.
+            // `data.get(actor_id, {}).get("activity_time", False)`: a missing
+            // actor entry is the `KeyError` Python raises when both values were
+            // empty; an actor who already has a truthy timestamp keeps the
+            // first activity's time (`email_notification_task.py:124-129`).
             let Some((_, actor_data)) = data.iter_mut().find(|(id, _)| id == &actor_id) else {
                 return Err(format!("KeyError: {actor_id}"));
             };
-            let activity_time = match activity.get("activity_time") {
-                Some(PyValue::Str(value)) => value.to_string_lossy().into_owned(),
-                _ => return Err("activity_time is not a string".to_string()),
-            };
-            actor_data.insert(
-                "activity_time".to_string(),
-                Value::String(format_activity_stamp(&activity_time)?),
-            );
+            if !actor_data
+                .get("activity_time")
+                .is_some_and(is_python_truthy)
+            {
+                let activity_time = match activity.get("activity_time") {
+                    Some(PyValue::Str(value)) => value.to_string_lossy().into_owned(),
+                    _ => return Err("activity_time is not a string".to_string()),
+                };
+                actor_data.insert(
+                    "activity_time".to_string(),
+                    Value::String(format_activity_stamp(&activity_time)?),
+                );
+            }
         }
     }
     Ok(data)
@@ -926,8 +943,39 @@ mod tests {
         );
         assert_eq!(
             changes["activity_time"],
-            serde_json::json!("2026-01-01 09:06:00"),
-            "the last change wins"
+            serde_json::json!("2026-01-01 09:05:00"),
+            "the first change wins"
+        );
+    }
+
+    #[test]
+    fn create_payload_keeps_each_actors_first_activity_time() {
+        let data = plane_serde::pyjson::loads(
+            br#"{
+                "actor-1": [
+                    {"issue_activity": {"field": "state", "old_value": "Todo",
+                     "new_value": "In Progress", "activity_time": "2026-11-27T21:14:05Z"}},
+                    {"issue_activity": {"field": "priority", "old_value": "low",
+                     "new_value": "high", "activity_time": "2026-11-27T21:20:40Z"}}
+                ],
+                "actor-2": [
+                    {"issue_activity": {"field": "priority", "old_value": "low",
+                     "new_value": "high", "activity_time": "2026-11-27T22:00:00Z"}},
+                    {"issue_activity": {"field": "state", "old_value": "Done",
+                     "new_value": "Todo", "activity_time": "2026-11-27T22:05:00Z"}}
+                ]
+            }"#,
+            "utf-8",
+        )
+        .expect("json");
+        let payload = create_payload(&data).expect("payload");
+        assert_eq!(
+            payload[0].1["activity_time"],
+            serde_json::json!("2026-11-27 21:14:05")
+        );
+        assert_eq!(
+            payload[1].1["activity_time"],
+            serde_json::json!("2026-11-27 22:00:00")
         );
     }
 

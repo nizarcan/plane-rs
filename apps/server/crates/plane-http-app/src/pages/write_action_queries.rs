@@ -59,7 +59,7 @@ plane_query! {
      p.description_html AS description_html, \
      p.description_stripped AS description_stripped, \
      p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
-     p.parent_id AS parent_id, p.archived_at AS archived_at, \
+     p.archived_at AS archived_at, \
      p.is_locked AS is_locked, p.view_props AS view_props, \
      p.logo_props AS logo_props, p.is_global AS is_global, \
      p.moved_to_page AS moved_to_page, p.moved_to_project AS moved_to_project, \
@@ -87,7 +87,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("archived_at", Date),
         ("is_locked", Bool),
         ("view_props", Jsonb),
@@ -116,7 +115,7 @@ plane_query! {
      p.description_html AS description_html, \
      p.description_stripped AS description_stripped, \
      p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
-     p.parent_id AS parent_id, p.archived_at AS archived_at, \
+     p.archived_at AS archived_at, \
      p.is_locked AS is_locked, p.view_props AS view_props, \
      p.logo_props AS logo_props, p.is_global AS is_global, \
      p.moved_to_page AS moved_to_page, p.moved_to_project AS moved_to_project, \
@@ -145,7 +144,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("archived_at", Date),
         ("is_locked", Bool),
         ("view_props", Jsonb),
@@ -173,11 +171,11 @@ plane_query! {
      updated_by_id = $4, deleted_at = $5, workspace_id = $6, name = $7, \
      description_json = $8, description_binary = $9, description_html = $10, \
      description_stripped = $11, owned_by_id = $12, access = $13, color = $14, \
-     parent_id = $15, archived_at = $16, is_locked = $17, view_props = $18, \
-     logo_props = $19, is_global = $20, moved_to_page = $21, \
-     moved_to_project = $22, sort_order = $23, external_id = $24, \
-     external_source = $25 \
-     WHERE id = $26",
+     archived_at = $15, is_locked = $16, view_props = $17, \
+     logo_props = $18, is_global = $19, moved_to_page = $20, \
+     moved_to_project = $21, sort_order = $22, external_id = $23, \
+     external_source = $24 \
+     WHERE id = $25",
     []
 }
 

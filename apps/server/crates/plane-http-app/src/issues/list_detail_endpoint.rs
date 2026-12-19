@@ -177,6 +177,7 @@ fn detail_endpoint<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespons
             &request.options,
             &expand,
             timezone,
+            user,
         )
         .await?;
         Ok(rendered(200, &body))
@@ -242,6 +243,7 @@ fn workspace_issues<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             &request.options,
             &[],
             timezone,
+            user,
         )
         .await?;
         Ok(rendered(200, &body))
@@ -290,6 +292,7 @@ async fn page_serialized(
     options: &plane_query::ListOptions,
     expand: &[&str],
     timezone: chrono_tz::Tz,
+    user: Uuid,
 ) -> Result<Json, ViewError> {
     let limit = i64::from(page.per_page.min(MAX_LIMIT));
     let page_index = page.cursor.offset;
@@ -328,7 +331,7 @@ async fn page_serialized(
         });
     }
     if let Serializer::IssueListDetail = serializer {
-        add_expand_relations(client, &rows, expand, &mut results, timezone).await?;
+        add_expand_relations(client, &rows, expand, &mut results, timezone, user).await?;
     }
 
     let count = results.len() as i64;
@@ -479,13 +482,19 @@ fn opt_count(row: &tokio_postgres::Row, index: usize) -> Json {
     Json::Int(row.get::<_, i64>(index))
 }
 
-/// `expand=issue_relation` / `expand=issue_related` (`:883-932`).
+/// `expand=issue_relation` / `expand=issue_related` (`:883-955`).
+///
+/// Mirrors `visible_relation_prefetches(user, expand)`
+/// (`plane/app/permissions/base.py:178-190`): relations are kept only when
+/// the other work item is visible to the caller, and each direction renders
+/// its own side of the relation.
 async fn add_expand_relations(
     client: &Client,
     rows: &[&tokio_postgres::Row],
     expand: &[&str],
     results: &mut [Json],
     _timezone: chrono_tz::Tz,
+    user: Uuid,
 ) -> Result<(), ViewError> {
     let wants_relation = expand.contains(&"issue_relation");
     let wants_related = expand.contains(&"issue_related");
@@ -493,57 +502,109 @@ async fn add_expand_relations(
         return Ok(());
     }
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
-    let sql = "SELECT issue_relations.id, issue_relations.issue_id, \
-         issue_relations.related_issue_id, issue_relations.relation_type, \
+    let visible_related = plane_permissions::visible_issue_sql("related", "$2");
+    let visible_own = plane_permissions::visible_issue_sql("own", "$2");
+    let sql = format!(
+        "SELECT r.id, r.issue_id, r.related_issue_id, r.relation_type, \
          related.project_id, related.sequence_id, related.name, related.state_id, \
          related.priority, related.created_by_id, related.created_at, \
-         related.updated_at, related.updated_by_id, related.deleted_at \
-       FROM issue_relations \
-       LEFT OUTER JOIN issues related ON issue_relations.related_issue_id = related.id \
-       WHERE issue_relations.deleted_at IS NULL AND issue_relations.issue_id = ANY($1) \
-       ORDER BY issue_relations.created_at DESC";
-    let statement = client.prepare_cached(sql).await.map_err(ViewError::from)?;
+         related.updated_at, related.updated_by_id, related.deleted_at, \
+         own.project_id, own.sequence_id, own.name, own.state_id, \
+         own.priority, own.created_by_id, own.created_at, \
+         own.updated_at, own.updated_by_id, own.deleted_at \
+       FROM issue_relations r \
+       LEFT OUTER JOIN issues related ON r.related_issue_id = related.id \
+       LEFT OUTER JOIN issues own ON r.issue_id = own.id \
+       WHERE r.deleted_at IS NULL AND ( \
+         (r.issue_id = ANY($1) AND $3::bool AND {visible_related}) \
+         OR (r.related_issue_id = ANY($1) AND $4::bool AND {visible_own}) \
+       ) \
+       ORDER BY r.created_at DESC"
+    );
+    let statement = client
+        .prepare(sql.as_str())
+        .await
+        .map_err(ViewError::from)?;
     let relation_rows = client
-        .query(&statement, &[&ids])
+        .query(&statement, &[&ids, &user, &wants_relation, &wants_related])
         .await
         .map_err(ViewError::from)?;
 
     for (index, result) in results.iter_mut().enumerate() {
-        if !wants_relation {
-            continue;
-        }
         let Some(issue_id) = rows.get(index).map(|row| row.get::<_, Uuid>(0)) else {
             continue;
         };
-        let mut relations: Vec<Json> = Vec::new();
-        for row in &relation_rows {
-            let owner: Uuid = row.get(1);
-            if owner != issue_id {
-                continue;
+        let Json::Object(entries) = result else {
+            continue;
+        };
+        if wants_relation {
+            let mut relations: Vec<Json> = Vec::new();
+            for row in &relation_rows {
+                let owner: Uuid = row.get(1);
+                if owner != issue_id {
+                    continue;
+                }
+                let deleted_at: Option<DateTime<Utc>> = row.get(13);
+                if deleted_at.is_some() {
+                    continue;
+                }
+                relations.push(relation_issue_entry(
+                    row,
+                    row.get(2),
+                    4,
+                    row.get::<_, String>(3),
+                ));
             }
-            let deleted_at: Option<DateTime<Utc>> = row.get(13);
-            if deleted_at.is_some() {
-                continue;
-            }
-            relations.push(Json::object(vec![
-                ("id", Json::uuid(row.get(2))),
-                ("project_id", Json::uuid(row.get(4))),
-                ("sequence_id", Json::Int(i64::from(row.get::<_, i32>(5)))),
-                ("name", Json::string(row.get::<_, String>(6))),
-                ("relation_type", Json::string(row.get::<_, String>(3))),
-                ("state_id", Json::opt_uuid(row.get(7))),
-                ("priority", Json::string(row.get::<_, String>(8))),
-                ("created_by", Json::opt_uuid(row.get(9))),
-                ("created_at", Json::DateTime(row.get(10))),
-                ("updated_at", Json::DateTime(row.get(11))),
-                ("updated_by", Json::opt_uuid(row.get(12))),
-            ]));
-        }
-        if let Json::Object(entries) = result {
             entries.push(("issue_relation".to_owned(), Json::Array(relations)));
+        }
+        if wants_related {
+            let mut related: Vec<Json> = Vec::new();
+            for row in &relation_rows {
+                let owner: Uuid = row.get(2);
+                if owner != issue_id {
+                    continue;
+                }
+                let deleted_at: Option<DateTime<Utc>> = row.get(23);
+                if deleted_at.is_some() {
+                    continue;
+                }
+                related.push(relation_issue_entry(
+                    row,
+                    row.get(1),
+                    14,
+                    row.get::<_, String>(3),
+                ));
+            }
+            entries.push(("issue_related".to_owned(), Json::Array(related)));
         }
     }
     Ok(())
+}
+
+/// One expanded relation row's side, in Python's dict order
+/// (`plane/app/serializers/issue.py:901-947`).
+fn relation_issue_entry(
+    row: &tokio_postgres::Row,
+    issue_id: Uuid,
+    base: usize,
+    relation_type: String,
+) -> Json {
+    Json::object(vec![
+        ("id", Json::uuid(issue_id)),
+        ("project_id", Json::uuid(row.get(base))),
+        (
+            "sequence_id",
+            Json::Int(i64::from(row.get::<_, i32>(base + 1))),
+        ),
+        ("name", Json::string(row.get::<_, String>(base + 2))),
+        ("relation_type", Json::string(relation_type)),
+        ("state_id", Json::opt_uuid(row.get(base + 3))),
+        ("priority", Json::string(row.get::<_, String>(base + 4))),
+        ("created_by", Json::opt_uuid(row.get(base + 5))),
+        ("created_at", Json::DateTime(row.get(base + 6))),
+        ("updated_at", Json::DateTime(row.get(base + 7))),
+        ("updated_by", Json::opt_uuid(row.get(base + 8))),
+    ])
 }
 
 fn envelope(

@@ -464,23 +464,53 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
 /// `AttributeError`/`TypeError` before the serializer).
 fn patch_flags(ctx: &ViewCtx<'_>) -> Result<(bool, bool), ViewError> {
     match ctx.data()? {
-        Data::Json(PValue::Dict(object)) => Ok((
-            object
-                .get("skip_activity")
-                .is_some_and(write_support::truthy),
-            object
+        Data::Json(PValue::Dict(object)) => {
+            // `skip_activity` only covers the editor's description migration,
+            // so it is ignored when any other field is sent
+            // (`plane/app/views/issue/base.py:636-641`). `request.data.pop`
+            // removes `skip_activity` before the key-set check.
+            let is_description_update = object
                 .get("description_html")
-                .is_some_and(|value| !value.is_null()),
-        )),
+                .is_some_and(|value| !value.is_null())
+                && object.iter().all(|(key, _)| {
+                    matches!(
+                        key.as_str(),
+                        Some(
+                            "skip_activity"
+                                | "description_html"
+                                | "description_json"
+                                | "description_binary"
+                        )
+                    )
+                });
+            Ok((
+                object
+                    .get("skip_activity")
+                    .is_some_and(write_support::truthy),
+                is_description_update,
+            ))
+        }
         Data::Json(_) => Err(ViewError::Unknown(
             "AttributeError: request.data has no pop".to_owned(),
         )),
-        Data::Form(query) => Ok((
-            query
-                .get("skip_activity")
-                .is_some_and(|value| !value.is_empty()),
-            query.get("description_html").is_some(),
-        )),
+        Data::Form(query) => {
+            let is_description_update = query.get("description_html").is_some()
+                && query.keys().all(|key| {
+                    matches!(
+                        key,
+                        "skip_activity"
+                            | "description_html"
+                            | "description_json"
+                            | "description_binary"
+                    )
+                });
+            Ok((
+                query
+                    .get("skip_activity")
+                    .is_some_and(|value| !value.is_empty()),
+                is_description_update,
+            ))
+        }
     }
 }
 
@@ -512,9 +542,24 @@ pub fn destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
         };
         let mut issue = Issue::from_row(&row, 0)?;
 
+        // Only admins may delete work items they did not create, through the
+        // sub-work-item cascade too (`plane/app/views/issue/base.py:729-739`).
+        let statement = client
+            .prepare_cached(queries::ISSUE_DELETE_ADMIN.sql)
+            .await
+            .map_err(ViewError::from)?;
+        let is_admin: bool = client
+            .query_one(&statement, &[&slug, &project_id, &user])
+            .await
+            .map_err(ViewError::from)?
+            .get(0);
+        if !is_admin {
+            detach_sub_issues_not_created_by(client, issue.id, user).await?;
+        }
+
         // `issue.delete()`: `deleted_at = now`, a full save (H10a, H10b, H12,
         // H01), then `soft_delete_related_objects.delay("db", "issue", pk,
-        // using=None)` (`plane/db/mixins.py:65-77`).
+        // using=None)` (`plane/db/mixins.rs:65-77`).
         let state_changed = ensure_state_for_save(client, &mut issue).await?;
         let now = write::now();
         issue.deleted_at = Some(now);
@@ -560,6 +605,38 @@ pub fn destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
 
         Ok(ViewResponse::empty(204))
     })
+}
+
+/// `detach_sub_issues_not_created_by` (`plane/utils/issue_delete.py:15-21`):
+/// detach every descendant `user_id` did not create, keeping each detached
+/// item's own non-user-created subtree by following only children that stayed
+/// attached after the UPDATE.
+pub async fn detach_sub_issues_not_created_by(
+    client: &Client,
+    issue_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), ViewError> {
+    let mut seen: HashSet<Uuid> = HashSet::from([issue_id]);
+    let mut frontier: Vec<Uuid> = vec![issue_id];
+    while !frontier.is_empty() {
+        client
+            .execute(queries::SUB_ISSUE_DETACH_OTHERS.sql, &[&frontier, &user_id])
+            .await
+            .map_err(ViewError::from)?;
+        // Re-read the still-parented children (the UPDATE detached the rest),
+        // exactly like re-evaluating Django's queryset after `.update()`.
+        let rows = client
+            .query(queries::SUB_ISSUE_CHILDREN.sql, &[&frontier])
+            .await
+            .map_err(ViewError::from)?;
+        let next: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<_, Uuid>(0).ok())
+            .filter(|id| seen.insert(*id))
+            .collect();
+        frontier = next;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -873,7 +950,11 @@ pub fn issue_dates<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespons
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
-        let updates = updates_body(ctx)?;
+        let updates = match updates_body(ctx)? {
+            Ok(updates) => updates,
+            Err(response) => return Ok(response),
+        };
+        let updates = dedupe_updates(updates)?;
         if updates.is_empty() {
             return Ok(ok_json(Doc::object(vec![(
                 "message",
@@ -989,45 +1070,72 @@ pub fn issue_dates<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespons
 
         if !touched.is_empty() {
             // `Issue.objects.bulk_update(issues_to_update, ["start_date",
-            // "target_date"])`: one UPDATE, no `updated_at`.
-            let mut sql = String::from(
-                "UPDATE issues SET start_date = v.start_date, \
-                 target_date = v.target_date FROM (VALUES ",
-            );
-            for (index, _) in touched.iter().enumerate() {
-                if index != 0 {
-                    sql.push_str(", ");
-                }
-                let base = index * 3;
-                sql.push_str(&format!(
-                    "(${}::uuid, ${}::date, ${}::date)",
-                    base + 1,
-                    base + 2,
-                    base + 3
-                ));
-            }
-            sql.push_str(") AS v(id, start_date, target_date) WHERE issues.id = v.id");
-            let statement = client.prepare(&sql).await.map_err(ViewError::from)?;
-            let values: Vec<(Uuid, Option<NaiveDate>, Option<NaiveDate>)> = touched
-                .iter()
-                .map(|id| {
-                    let issue = issues
-                        .get(&id.to_string())
-                        .expect("touched issues stay in the map");
-                    (*id, issue.start_date, issue.target_date)
-                })
-                .collect();
-            let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-                Vec::with_capacity(values.len() * 3);
-            for (id, start, target) in &values {
-                params.push(id);
-                params.push(start);
-                params.push(target);
-            }
+            // "target_date"], batch_size=100)`: 100-row UPDATEs, no
+            // `updated_at`, inside Django's transaction.atomic wrapper
+            // (`plane/app/views/issue/base.py:1188`).
             client
-                .execute(&statement, &params)
+                .batch_execute("BEGIN")
                 .await
                 .map_err(ViewError::from)?;
+            let mut result: Result<(), tokio_postgres::Error> = Ok(());
+            for chunk in touched.chunks(100) {
+                let mut sql = String::from(
+                    "UPDATE issues SET start_date = v.start_date, \
+                     target_date = v.target_date FROM (VALUES ",
+                );
+                for (index, _) in chunk.iter().enumerate() {
+                    if index != 0 {
+                        sql.push_str(", ");
+                    }
+                    let base = index * 3;
+                    sql.push_str(&format!(
+                        "(${}::uuid, ${}::date, ${}::date)",
+                        base + 1,
+                        base + 2,
+                        base + 3
+                    ));
+                }
+                sql.push_str(") AS v(id, start_date, target_date) WHERE issues.id = v.id");
+                let statement = match client.prepare(&sql).await {
+                    Ok(statement) => statement,
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                };
+                let values: Vec<(Uuid, Option<NaiveDate>, Option<NaiveDate>)> = chunk
+                    .iter()
+                    .map(|id| {
+                        let Some(issue) = issues.get(&id.to_string()) else {
+                            return (*id, None, None);
+                        };
+                        (*id, issue.start_date, issue.target_date)
+                    })
+                    .collect();
+                let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                    Vec::with_capacity(values.len() * 3);
+                for (id, start, target) in &values {
+                    params.push(id);
+                    params.push(start);
+                    params.push(target);
+                }
+                if let Err(error) = client.execute(&statement, &params).await {
+                    result = Err(error);
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => {
+                    client
+                        .batch_execute("COMMIT")
+                        .await
+                        .map_err(ViewError::from)?;
+                }
+                Err(error) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(ViewError::from(error));
+                }
+            }
         }
 
         Ok(ok_json(Doc::object(vec![(
@@ -1634,24 +1742,65 @@ fn parse_uuid_items(items: &[PValue]) -> Result<Vec<Uuid>, ViewError> {
     Ok(ids)
 }
 
-/// `request.data.get("updates", [])`, then `[update["id"] for update in updates]`.
-fn updates_body(ctx: &ViewCtx<'_>) -> Result<Vec<PValue>, ViewError> {
+/// `request.data.get("updates", [])` plus the list/length guard
+/// (`plane/app/views/issue/base.py:1129-1137`).
+fn updates_body(ctx: &ViewCtx<'_>) -> Result<Result<Vec<PValue>, ViewResponse>, ViewError> {
     let present = body_has(ctx, "updates")?;
     let Some(value) = write_support::body_get(ctx, "updates")? else {
         if present {
-            return Err(ViewError::Unknown(
-                "TypeError: 'NoneType' object is not iterable".to_owned(),
-            ));
+            return Ok(Err(max_updates_error()));
         }
-        return Ok(Vec::new());
+        return Ok(Ok(Vec::new()));
     };
     match &value {
-        PValue::List(items) => Ok(items.clone()),
-        other => Err(ViewError::Unknown(format!(
-            "TypeError: '{}' object is not iterable",
-            python_type(other)
-        ))),
+        PValue::List(items) if items.len() <= MAX_BULK_DATE_UPDATES => Ok(Ok(items.clone())),
+        _ => Ok(Err(max_updates_error())),
     }
+}
+
+const MAX_BULK_DATE_UPDATES: usize = 500;
+
+fn max_updates_error() -> ViewResponse {
+    ViewResponse::raw(
+        400,
+        APPLICATION_JSON,
+        Doc::object(vec![(
+            "error",
+            Doc::string(format!(
+                "updates must be a list of at most {MAX_BULK_DATE_UPDATES} items"
+            )),
+        )])
+        .to_drf(),
+    )
+}
+
+/// `list({update["id"]: update for update in updates}.values())`
+/// (`plane/app/views/issue/base.py:1140-1141`): one update per id, last one
+/// wins, preserving the first occurrence's position.
+fn dedupe_updates(updates: Vec<PValue>) -> Result<Vec<PValue>, ViewError> {
+    let mut unique: Vec<(PValue, PValue)> = Vec::with_capacity(updates.len());
+    for update in updates {
+        let PValue::Dict(object) = &update else {
+            return Err(ViewError::Unknown(
+                "TypeError: update is not a mapping".to_owned(),
+            ));
+        };
+        let Some(key) = object.get("id") else {
+            return Err(ViewError::Key);
+        };
+        if matches!(key, PValue::Dict(_) | PValue::List(_)) {
+            return Err(ViewError::Unknown(format!(
+                "TypeError: unhashable type: '{}'",
+                python_type(key)
+            )));
+        }
+        if let Some(slot) = unique.iter_mut().find(|(existing, _)| existing == key) {
+            slot.1 = update;
+        } else {
+            unique.push((key.clone(), update));
+        }
+    }
+    Ok(unique.into_iter().map(|(_, update)| update).collect())
 }
 
 fn update_ids(updates: &[PValue]) -> Result<Vec<Uuid>, ViewError> {

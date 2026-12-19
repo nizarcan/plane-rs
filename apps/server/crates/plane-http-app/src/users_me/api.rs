@@ -8,8 +8,9 @@
 //! * `GET /api/users/api-tokens/{pk}/` — `ApiTokenEndpoint.get` with `pk`
 //! * 226/227 `POST`/`PATCH`/`DELETE` — [`super::write_tokens`] (set A)
 //!
-//! `APITokenReadSerializer` (the read side) excludes `token` and computes
-//! `is_active` from `expired_at` (`plane/app/serializers/api.py:28-38`).
+//! `APITokenReadSerializer` (the read side, also returned by `PATCH`) excludes
+//! `token` and computes `is_active` from the stored flag and `expired_at`
+//! (`plane/app/serializers/api.py:28-40`).
 
 use http::Method;
 use plane_core::error::APPLICATION_JSON;
@@ -38,8 +39,11 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// `APITokenReadSerializer.get_is_active` (`plane/app/serializers/api.py:35-38`).
+/// `APITokenReadSerializer.get_is_active` (`plane/app/serializers/api.py:35-40`).
 fn is_active(token: &APIToken) -> bool {
+    if !token.is_active {
+        return false;
+    }
     match token.expired_at {
         None => true,
         Some(expired_at) => plane_core::clock::now() < expired_at,

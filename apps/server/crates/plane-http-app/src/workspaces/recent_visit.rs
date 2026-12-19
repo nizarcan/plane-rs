@@ -202,7 +202,7 @@ fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewErro
     })
 }
 
-/// `get_entity_data` (`plane/app/serializers/workspace.py:286-300`).
+/// `get_entity_data` (`plane/app/serializers/workspace.py:286-303`).
 async fn entity_data(
     client: &deadpool_postgres::Client,
     visit: &UserRecentVisit,
@@ -211,26 +211,51 @@ async fn entity_data(
         return Ok(None);
     };
     match visit.entity_name.as_str() {
-        "project" => project_entity(client, identifier).await,
-        "issue" => issue_entity(client, identifier).await,
-        "page" => page_entity(client, identifier).await,
+        "project" => project_entity(client, visit, identifier).await,
+        "issue" => issue_entity(client, visit, identifier).await,
+        "page" => page_entity(client, visit, identifier).await,
         _ => Ok(None),
     }
 }
 
 /// `ProjectRecentVisitSerializer` (`serializers/workspace.py:258-270`).
+///
+/// `get_favorite_entities("project", obj.user_id, obj.project_id)` requires an
+/// active member of the unarchived project, `Q(id=project_id)`, then `.get(pk=…,
+/// workspace_id=…)` (`serializers/favorite.py:70-103`; `serializers/workspace.py:293-302`).
 async fn project_entity(
     client: &deadpool_postgres::Client,
+    visit: &UserRecentVisit,
     identifier: Uuid,
 ) -> Result<Option<EntityData>, ViewError> {
-    // `Project.objects.get(pk=...)` through the default manager.
+    let Some(project_id) = visit.project_id else {
+        return Ok(None);
+    };
     let statement = client
         .prepare_cached(
-            "SELECT id, name, logo_props, identifier FROM projects \
-             WHERE id = $1 AND deleted_at IS NULL LIMIT 2",
+            "SELECT p.id, p.name, p.logo_props, p.identifier \
+             FROM projects p \
+             WHERE p.deleted_at IS NULL AND p.id = $1 AND p.id = $2 \
+               AND p.workspace_id = $3 \
+               AND EXISTS (SELECT 1 FROM project_members pm \
+                           INNER JOIN projects mp ON mp.id = pm.project_id \
+                           WHERE pm.project_id = $2 AND pm.member_id = $4 \
+                             AND pm.is_active AND pm.deleted_at IS NULL \
+                             AND mp.archived_at IS NULL) \
+             LIMIT 2",
         )
         .await?;
-    let rows = client.query(&statement, &[&identifier]).await?;
+    let rows = client
+        .query(
+            &statement,
+            &[
+                &identifier,
+                &project_id,
+                &visit.workspace_id,
+                &visit.user_id,
+            ],
+        )
+        .await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -269,17 +294,49 @@ async fn project_entity(
 }
 
 /// `IssueRecentVisitSerializer` (`serializers/workspace.py:232-256`).
+///
+/// The entity gate is `get_favorite_entities("issue", …)` plus the restricted
+/// guest ownership filter (`serializers/favorite.py:86-103`;
+/// `serializers/workspace.py:293-302`).
 async fn issue_entity(
     client: &deadpool_postgres::Client,
+    visit: &UserRecentVisit,
     identifier: Uuid,
 ) -> Result<Option<EntityData>, ViewError> {
+    let Some(project_id) = visit.project_id else {
+        return Ok(None);
+    };
     let statement = client
         .prepare_cached(
-            "SELECT id, name, state_id, priority, type_id, sequence_id, project_id \
-             FROM issues WHERE id = $1 AND deleted_at IS NULL LIMIT 2",
+            "SELECT i.id, i.name, i.state_id, i.priority, i.type_id, i.sequence_id, i.project_id \
+             FROM issues i \
+             WHERE i.deleted_at IS NULL AND i.id = $1 AND i.workspace_id = $2 \
+               AND i.project_id = $3 \
+               AND EXISTS (SELECT 1 FROM project_members pm \
+                           INNER JOIN projects mp ON mp.id = pm.project_id \
+                           WHERE pm.project_id = $3 AND pm.member_id = $4 \
+                             AND pm.is_active AND pm.deleted_at IS NULL \
+                             AND mp.archived_at IS NULL) \
+               AND (i.created_by_id = $4 OR NOT EXISTS ( \
+                     SELECT 1 FROM project_members rg \
+                     INNER JOIN projects gp ON gp.id = rg.project_id \
+                     WHERE rg.project_id = $3 AND rg.member_id = $4 \
+                       AND rg.is_active AND rg.deleted_at IS NULL \
+                       AND rg.role = 5 AND NOT gp.guest_view_all_features)) \
+             LIMIT 2",
         )
         .await?;
-    let rows = client.query(&statement, &[&identifier]).await?;
+    let rows = client
+        .query(
+            &statement,
+            &[
+                &identifier,
+                &visit.workspace_id,
+                &project_id,
+                &visit.user_id,
+            ],
+        )
+        .await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -336,19 +393,53 @@ async fn issue_entity(
 
 /// `PageRecentVisitSerializer` (`serializers/workspace.py:272-284`).
 ///
+/// The entity gate is `get_favorite_entities("page", …)`
+/// (`serializers/favorite.py:86-103`; `serializers/workspace.py:293-302`):
+/// a live page linked to the visit's project, the visitor an active member of
+/// that unarchived project, and private/restricted pages owner-only.
+///
 /// Both method fields resolve the page's first project, by the same ordering
 /// (`projects.created_at DESC`), so one statement answers both.
 async fn page_entity(
     client: &deadpool_postgres::Client,
+    visit: &UserRecentVisit,
     identifier: Uuid,
 ) -> Result<Option<EntityData>, ViewError> {
+    let Some(project_id) = visit.project_id else {
+        return Ok(None);
+    };
     let statement = client
         .prepare_cached(
-            "SELECT id, name, logo_props, owned_by_id FROM pages \
-             WHERE id = $1 AND deleted_at IS NULL LIMIT 2",
+            "SELECT p.id, p.name, p.logo_props, p.owned_by_id FROM pages p \
+             WHERE p.deleted_at IS NULL AND p.id = $1 AND p.workspace_id = $2 \
+               AND EXISTS (SELECT 1 FROM project_pages pp \
+                           WHERE pp.page_id = p.id AND pp.project_id = $3 \
+                             AND pp.deleted_at IS NULL) \
+               AND EXISTS (SELECT 1 FROM project_members pm \
+                           INNER JOIN projects mp ON mp.id = pm.project_id \
+                           WHERE pm.project_id = $3 AND pm.member_id = $4 \
+                             AND pm.is_active AND pm.deleted_at IS NULL \
+                             AND mp.archived_at IS NULL) \
+               AND (p.owned_by_id = $4 OR (p.access = 0 AND NOT EXISTS ( \
+                     SELECT 1 FROM project_members rg \
+                     INNER JOIN projects gp ON gp.id = rg.project_id \
+                     WHERE rg.project_id = $3 AND rg.member_id = $4 \
+                       AND rg.is_active AND rg.deleted_at IS NULL \
+                       AND rg.role = 5 AND NOT gp.guest_view_all_features))) \
+             LIMIT 2",
         )
         .await?;
-    let rows = client.query(&statement, &[&identifier]).await?;
+    let rows = client
+        .query(
+            &statement,
+            &[
+                &identifier,
+                &visit.workspace_id,
+                &project_id,
+                &visit.user_id,
+            ],
+        )
+        .await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };

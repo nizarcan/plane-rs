@@ -2,7 +2,7 @@
   "generated_by": "apps/server/tools/inventory/env_vars.py",
   "scanned": {
     "python_root": "apps/api/plane",
-    "python_files": 455,
+    "python_files": 459,
     "shell_globs": [
       "apps/api/bin/*.sh"
     ],
@@ -17,15 +17,15 @@
     ]
   },
   "counts": {
-    "distinct_names": 131,
-    "occurrences": 221,
-    "dynamic_reads": 4
+    "distinct_names": 132,
+    "occurrences": 226,
+    "dynamic_reads": 5
   },
   "variables": {
     "ADMIN_BASE_PATH": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 447,
+        "line": 478,
         "kind": "os.environ.get",
         "name": "ADMIN_BASE_PATH",
         "key_expr": "\"ADMIN_BASE_PATH\"",
@@ -37,7 +37,7 @@
     "ADMIN_BASE_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 444,
+        "line": 475,
         "kind": "os.environ.get",
         "name": "ADMIN_BASE_URL",
         "key_expr": "\"ADMIN_BASE_URL\"",
@@ -49,7 +49,7 @@
     "ADMIN_SESSION_COOKIE_AGE": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 432,
+        "line": 463,
         "kind": "os.environ.get",
         "name": "ADMIN_SESSION_COOKIE_AGE",
         "key_expr": "\"ADMIN_SESSION_COOKIE_AGE\"",
@@ -73,7 +73,7 @@
     "AMQP_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 360,
+        "line": 388,
         "kind": "os.environ.get",
         "name": "AMQP_URL",
         "key_expr": "\"AMQP_URL\"",
@@ -85,7 +85,7 @@
     "ANALYTICS_BASE_API": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 398,
+        "line": 429,
         "kind": "os.environ.get",
         "name": "ANALYTICS_BASE_API",
         "key_expr": "\"ANALYTICS_BASE_API\"",
@@ -97,7 +97,7 @@
     "ANALYTICS_SECRET_KEY": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 397,
+        "line": 428,
         "kind": "os.environ.get",
         "name": "ANALYTICS_SECRET_KEY",
         "key_expr": "\"ANALYTICS_SECRET_KEY\"",
@@ -109,7 +109,7 @@
     "API_KEY_RATE_LIMIT": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 163,
+        "line": 166,
         "kind": "os.environ.get",
         "name": "API_KEY_RATE_LIMIT",
         "key_expr": "\"API_KEY_RATE_LIMIT\"",
@@ -124,16 +124,16 @@
         "line": 24,
         "kind": "ARG",
         "name": "APK_SECURITY_PATCH",
-        "key_expr": "ARG APK_SECURITY_PATCH=2026-10-26",
+        "key_expr": "ARG APK_SECURITY_PATCH=2026-12-02",
         "has_default": true,
-        "default": "2026-10-26",
+        "default": "2026-12-02",
         "dynamic": false
       }
     ],
     "APP_BASE_PATH": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 459,
+        "line": 490,
         "kind": "os.environ.get",
         "name": "APP_BASE_PATH",
         "key_expr": "\"APP_BASE_PATH\"",
@@ -145,7 +145,7 @@
     "APP_BASE_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 421,
+        "line": 452,
         "kind": "os.environ.get",
         "name": "APP_BASE_URL",
         "key_expr": "\"APP_BASE_URL\"",
@@ -155,7 +155,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 456,
+        "line": 487,
         "kind": "os.environ.get",
         "name": "APP_BASE_URL",
         "key_expr": "\"APP_BASE_URL\"",
@@ -167,22 +167,12 @@
     "APP_VERSION": [
       {
         "file": "apps/api/plane/license/management/commands/register_instance.py",
-        "line": 29,
+        "line": 28,
         "kind": "os.environ.get",
         "name": "APP_VERSION",
         "key_expr": "\"APP_VERSION\"",
         "has_default": true,
-        "default": "False",
-        "dynamic": false
-      },
-      {
-        "file": "apps/api/plane/license/management/commands/register_instance.py",
-        "line": 30,
-        "kind": "os.environ.get",
-        "name": "APP_VERSION",
-        "key_expr": "\"APP_VERSION\"",
-        "has_default": false,
-        "default": null,
+        "default": "\"\"",
         "dynamic": false
       }
     ],
@@ -221,7 +211,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 334,
+        "line": 358,
         "kind": "os.environ.get",
         "name": "AWS_ACCESS_KEY_ID",
         "key_expr": "\"AWS_ACCESS_KEY_ID\"",
@@ -231,7 +221,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 30,
+        "line": 37,
         "kind": "os.environ.get",
         "name": "AWS_ACCESS_KEY_ID",
         "key_expr": "\"AWS_ACCESS_KEY_ID\"",
@@ -263,7 +253,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 344,
+        "line": 368,
         "kind": "os.environ.get",
         "name": "AWS_REGION",
         "key_expr": "\"AWS_REGION\"",
@@ -273,7 +263,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 36,
+        "line": 43,
         "kind": "os.environ.get",
         "name": "AWS_REGION",
         "key_expr": "\"AWS_REGION\"",
@@ -315,7 +305,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 343,
+        "line": 367,
         "kind": "os.environ.get",
         "name": "AWS_S3_BUCKET_NAME",
         "key_expr": "\"AWS_S3_BUCKET_NAME\"",
@@ -325,7 +315,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 34,
+        "line": 41,
         "kind": "os.environ.get",
         "name": "AWS_S3_BUCKET_NAME",
         "key_expr": "\"AWS_S3_BUCKET_NAME\"",
@@ -357,7 +347,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 348,
+        "line": 372,
         "kind": "os.environ.get",
         "name": "AWS_S3_ENDPOINT_URL",
         "key_expr": "\"AWS_S3_ENDPOINT_URL\"",
@@ -367,7 +357,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 38,
+        "line": 45,
         "kind": "os.environ.get",
         "name": "AWS_S3_ENDPOINT_URL",
         "key_expr": "\"AWS_S3_ENDPOINT_URL\"",
@@ -399,7 +389,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 335,
+        "line": 359,
         "kind": "os.environ.get",
         "name": "AWS_SECRET_ACCESS_KEY",
         "key_expr": "\"AWS_SECRET_ACCESS_KEY\"",
@@ -409,7 +399,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 32,
+        "line": 39,
         "kind": "os.environ.get",
         "name": "AWS_SECRET_ACCESS_KEY",
         "key_expr": "\"AWS_SECRET_ACCESS_KEY\"",
@@ -421,7 +411,7 @@
     "COOKIE_DOMAIN": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 427,
+        "line": 458,
         "kind": "os.environ.get",
         "name": "COOKIE_DOMAIN",
         "key_expr": "\"COOKIE_DOMAIN\"",
@@ -431,7 +421,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 438,
+        "line": 469,
         "kind": "os.environ.get",
         "name": "COOKIE_DOMAIN",
         "key_expr": "\"COOKIE_DOMAIN\"",
@@ -443,7 +433,7 @@
     "CORS_ALLOWED_ORIGINS": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 191,
+        "line": 215,
         "kind": "os.environ.get",
         "name": "CORS_ALLOWED_ORIGINS",
         "key_expr": "\"CORS_ALLOWED_ORIGINS\"",
@@ -477,7 +467,7 @@
     "DATABASE_READ_REPLICA_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 229,
+        "line": 253,
         "kind": "os.environ.get",
         "name": "DATABASE_READ_REPLICA_URL",
         "key_expr": "\"DATABASE_READ_REPLICA_URL\"",
@@ -487,7 +477,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 231,
+        "line": 255,
         "kind": "os.environ.get",
         "name": "DATABASE_READ_REPLICA_URL",
         "key_expr": "\"DATABASE_READ_REPLICA_URL\"",
@@ -499,7 +489,7 @@
     "DATABASE_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 212,
+        "line": 236,
         "kind": "os.environ.get",
         "name": "DATABASE_URL",
         "key_expr": "\"DATABASE_URL\"",
@@ -663,7 +653,7 @@
     "EMAIL_HOST": [
       {
         "file": "apps/api/plane/authentication/provider/credentials/magic_code.py",
-        "line": 59,
+        "line": 77,
         "kind": "os.environ.get",
         "name": "EMAIL_HOST",
         "key_expr": "\"EMAIL_HOST\"",
@@ -683,7 +673,7 @@
       },
       {
         "file": "apps/api/plane/authentication/views/app/password_management.py",
-        "line": 62,
+        "line": 63,
         "kind": "os.environ.get",
         "name": "EMAIL_HOST",
         "key_expr": "\"EMAIL_HOST\"",
@@ -703,7 +693,7 @@
       },
       {
         "file": "apps/api/plane/authentication/views/space/password_management.py",
-        "line": 64,
+        "line": 65,
         "kind": "os.environ.get",
         "name": "EMAIL_HOST",
         "key_expr": "\"EMAIL_HOST\"",
@@ -745,7 +735,7 @@
     "EMAIL_HOST_PASSWORD": [
       {
         "file": "apps/api/plane/authentication/views/space/password_management.py",
-        "line": 71,
+        "line": 72,
         "kind": "os.environ.get",
         "name": "EMAIL_HOST_PASSWORD",
         "key_expr": "\"EMAIL_HOST_PASSWORD\"",
@@ -777,7 +767,7 @@
     "EMAIL_HOST_USER": [
       {
         "file": "apps/api/plane/authentication/views/space/password_management.py",
-        "line": 67,
+        "line": 68,
         "kind": "os.environ.get",
         "name": "EMAIL_HOST_USER",
         "key_expr": "\"EMAIL_HOST_USER\"",
@@ -875,7 +865,7 @@
     "ENABLE_DRF_SPECTACULAR": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 602,
+        "line": 630,
         "kind": "os.environ.get",
         "name": "ENABLE_DRF_SPECTACULAR",
         "key_expr": "\"ENABLE_DRF_SPECTACULAR\"",
@@ -967,7 +957,7 @@
     "ENABLE_MAGIC_LINK_LOGIN": [
       {
         "file": "apps/api/plane/authentication/provider/credentials/magic_code.py",
-        "line": 62,
+        "line": 80,
         "kind": "os.environ.get",
         "name": "ENABLE_MAGIC_LINK_LOGIN",
         "key_expr": "\"ENABLE_MAGIC_LINK_LOGIN\"",
@@ -1019,7 +1009,7 @@
     "ENABLE_READ_REPLICA": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 228,
+        "line": 252,
         "kind": "os.environ.get",
         "name": "ENABLE_READ_REPLICA",
         "key_expr": "\"ENABLE_READ_REPLICA\"",
@@ -1031,7 +1021,7 @@
     "ENABLE_SIGNUP": [
       {
         "file": "apps/api/plane/authentication/adapter/base.py",
-        "line": 104,
+        "line": 107,
         "kind": "os.environ.get",
         "name": "ENABLE_SIGNUP",
         "key_expr": "\"ENABLE_SIGNUP\"",
@@ -1085,7 +1075,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 389,
+        "line": 420,
         "kind": "os.environ.get",
         "name": "FILE_SIZE_LIMIT",
         "key_expr": "\"FILE_SIZE_LIMIT\"",
@@ -1095,7 +1085,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 403,
+        "line": 434,
         "kind": "os.environ.get",
         "name": "FILE_SIZE_LIMIT",
         "key_expr": "\"FILE_SIZE_LIMIT\"",
@@ -1173,7 +1163,7 @@
     "GITHUB_ACCESS_TOKEN": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 394,
+        "line": 425,
         "kind": "os.environ.get",
         "name": "GITHUB_ACCESS_TOKEN",
         "key_expr": "\"GITHUB_ACCESS_TOKEN\"",
@@ -1409,7 +1399,7 @@
     "HARD_DELETE_AFTER_DAYS": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 472,
+        "line": 505,
         "kind": "os.environ.get",
         "name": "HARD_DELETE_AFTER_DAYS",
         "key_expr": "\"HARD_DELETE_AFTER_DAYS\"",
@@ -1453,7 +1443,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 503,
+        "line": 536,
         "kind": "os.environ.get",
         "name": "INSTANCE_CHANGELOG_URL",
         "key_expr": "\"INSTANCE_CHANGELOG_URL\"",
@@ -1463,6 +1453,16 @@
       }
     ],
     "IS_GITEA_ENABLED": [
+      {
+        "file": "apps/api/plane/authentication/provider/oauth/gitea.py",
+        "line": 41,
+        "kind": "os.environ.get",
+        "name": "IS_GITEA_ENABLED",
+        "key_expr": "\"IS_GITEA_ENABLED\"",
+        "has_default": true,
+        "default": "\"0\"",
+        "dynamic": false
+      },
       {
         "file": "apps/api/plane/license/api/views/instance.py",
         "line": 92,
@@ -1486,6 +1486,16 @@
     ],
     "IS_GITHUB_ENABLED": [
       {
+        "file": "apps/api/plane/authentication/provider/oauth/github.py",
+        "line": 49,
+        "kind": "os.environ.get",
+        "name": "IS_GITHUB_ENABLED",
+        "key_expr": "\"IS_GITHUB_ENABLED\"",
+        "has_default": true,
+        "default": "\"0\"",
+        "dynamic": false
+      },
+      {
         "file": "apps/api/plane/license/api/views/instance.py",
         "line": 80,
         "kind": "os.environ.get",
@@ -1508,6 +1518,16 @@
     ],
     "IS_GITLAB_ENABLED": [
       {
+        "file": "apps/api/plane/authentication/provider/oauth/gitlab.py",
+        "line": 42,
+        "kind": "os.environ.get",
+        "name": "IS_GITLAB_ENABLED",
+        "key_expr": "\"IS_GITLAB_ENABLED\"",
+        "has_default": true,
+        "default": "\"0\"",
+        "dynamic": false
+      },
+      {
         "file": "apps/api/plane/license/api/views/instance.py",
         "line": 88,
         "kind": "os.environ.get",
@@ -1529,6 +1549,16 @@
       }
     ],
     "IS_GOOGLE_ENABLED": [
+      {
+        "file": "apps/api/plane/authentication/provider/oauth/google.py",
+        "line": 40,
+        "kind": "os.environ.get",
+        "name": "IS_GOOGLE_ENABLED",
+        "key_expr": "\"IS_GOOGLE_ENABLED\"",
+        "has_default": true,
+        "default": "\"0\"",
+        "dynamic": false
+      },
       {
         "file": "apps/api/plane/license/api/views/instance.py",
         "line": 76,
@@ -1553,7 +1583,7 @@
     "IS_TEST": [
       {
         "file": "apps/api/plane/license/management/commands/register_instance.py",
-        "line": 73,
+        "line": 68,
         "kind": "os.environ.get",
         "name": "IS_TEST",
         "key_expr": "\"IS_TEST\"",
@@ -1563,7 +1593,7 @@
       },
       {
         "file": "apps/api/plane/license/management/commands/register_instance.py",
-        "line": 85,
+        "line": 80,
         "kind": "os.environ.get",
         "name": "IS_TEST",
         "key_expr": "\"IS_TEST\"",
@@ -1575,7 +1605,7 @@
     "LIVE_BASE_PATH": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 465,
+        "line": 496,
         "kind": "os.environ.get",
         "name": "LIVE_BASE_PATH",
         "key_expr": "\"LIVE_BASE_PATH\"",
@@ -1587,12 +1617,24 @@
     "LIVE_BASE_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 462,
+        "line": 493,
         "kind": "os.environ.get",
         "name": "LIVE_BASE_URL",
         "key_expr": "\"LIVE_BASE_URL\"",
         "has_default": true,
         "default": "None",
+        "dynamic": false
+      }
+    ],
+    "LIVE_SERVER_SECRET_KEY": [
+      {
+        "file": "apps/api/plane/settings/common.py",
+        "line": 500,
+        "kind": "os.environ.get",
+        "name": "LIVE_SERVER_SECRET_KEY",
+        "key_expr": "\"LIVE_SERVER_SECRET_KEY\"",
+        "has_default": false,
+        "default": null,
         "dynamic": false
       }
     ],
@@ -1752,8 +1794,18 @@
     ],
     "MINIO_ENDPOINT_SSL": [
       {
+        "file": "apps/api/plane/settings/common.py",
+        "line": 380,
+        "kind": "os.environ.get",
+        "name": "MINIO_ENDPOINT_SSL",
+        "key_expr": "\"MINIO_ENDPOINT_SSL\"",
+        "has_default": false,
+        "default": null,
+        "dynamic": false
+      },
+      {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 44,
+        "line": 63,
         "kind": "os.environ.get",
         "name": "MINIO_ENDPOINT_SSL",
         "key_expr": "\"MINIO_ENDPOINT_SSL\"",
@@ -1765,7 +1817,7 @@
     "MINIO_ENDPOINT_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 348,
+        "line": 372,
         "kind": "os.environ.get",
         "name": "MINIO_ENDPOINT_URL",
         "key_expr": "\"MINIO_ENDPOINT_URL\"",
@@ -1775,7 +1827,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 38,
+        "line": 45,
         "kind": "os.environ.get",
         "name": "MINIO_ENDPOINT_URL",
         "key_expr": "\"MINIO_ENDPOINT_URL\"",
@@ -1787,7 +1839,7 @@
     "NUM_PROXIES": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 156,
+        "line": 158,
         "kind": "os.environ.get",
         "name": "NUM_PROXIES",
         "key_expr": "\"NUM_PROXIES\"",
@@ -1880,7 +1932,7 @@
     "POSTGRES_DB": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 219,
+        "line": 243,
         "kind": "os.environ.get",
         "name": "POSTGRES_DB",
         "key_expr": "\"POSTGRES_DB\"",
@@ -1892,7 +1944,7 @@
     "POSTGRES_HOST": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 222,
+        "line": 246,
         "kind": "os.environ.get",
         "name": "POSTGRES_HOST",
         "key_expr": "\"POSTGRES_HOST\"",
@@ -1904,7 +1956,7 @@
     "POSTGRES_PASSWORD": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 221,
+        "line": 245,
         "kind": "os.environ.get",
         "name": "POSTGRES_PASSWORD",
         "key_expr": "\"POSTGRES_PASSWORD\"",
@@ -1916,7 +1968,7 @@
     "POSTGRES_PORT": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 223,
+        "line": 247,
         "kind": "os.environ.get",
         "name": "POSTGRES_PORT",
         "key_expr": "\"POSTGRES_PORT\"",
@@ -1928,7 +1980,7 @@
     "POSTGRES_READ_REPLICA_DB": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 235,
+        "line": 259,
         "kind": "os.environ.get",
         "name": "POSTGRES_READ_REPLICA_DB",
         "key_expr": "\"POSTGRES_READ_REPLICA_DB\"",
@@ -1940,7 +1992,7 @@
     "POSTGRES_READ_REPLICA_HOST": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 238,
+        "line": 262,
         "kind": "os.environ.get",
         "name": "POSTGRES_READ_REPLICA_HOST",
         "key_expr": "\"POSTGRES_READ_REPLICA_HOST\"",
@@ -1952,7 +2004,7 @@
     "POSTGRES_READ_REPLICA_PASSWORD": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 237,
+        "line": 261,
         "kind": "os.environ.get",
         "name": "POSTGRES_READ_REPLICA_PASSWORD",
         "key_expr": "\"POSTGRES_READ_REPLICA_PASSWORD\"",
@@ -1964,7 +2016,7 @@
     "POSTGRES_READ_REPLICA_PORT": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 239,
+        "line": 263,
         "kind": "os.environ.get",
         "name": "POSTGRES_READ_REPLICA_PORT",
         "key_expr": "\"POSTGRES_READ_REPLICA_PORT\"",
@@ -1976,7 +2028,7 @@
     "POSTGRES_READ_REPLICA_USER": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 236,
+        "line": 260,
         "kind": "os.environ.get",
         "name": "POSTGRES_READ_REPLICA_USER",
         "key_expr": "\"POSTGRES_READ_REPLICA_USER\"",
@@ -1988,7 +2040,7 @@
     "POSTGRES_USER": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 220,
+        "line": 244,
         "kind": "os.environ.get",
         "name": "POSTGRES_USER",
         "key_expr": "\"POSTGRES_USER\"",
@@ -2024,7 +2076,7 @@
     "RABBITMQ_HOST": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 355,
+        "line": 383,
         "kind": "os.environ.get",
         "name": "RABBITMQ_HOST",
         "key_expr": "\"RABBITMQ_HOST\"",
@@ -2036,7 +2088,7 @@
     "RABBITMQ_PASSWORD": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 358,
+        "line": 386,
         "kind": "os.environ.get",
         "name": "RABBITMQ_PASSWORD",
         "key_expr": "\"RABBITMQ_PASSWORD\"",
@@ -2048,7 +2100,7 @@
     "RABBITMQ_PORT": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 356,
+        "line": 384,
         "kind": "os.environ.get",
         "name": "RABBITMQ_PORT",
         "key_expr": "\"RABBITMQ_PORT\"",
@@ -2060,7 +2112,7 @@
     "RABBITMQ_USER": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 357,
+        "line": 385,
         "kind": "os.environ.get",
         "name": "RABBITMQ_USER",
         "key_expr": "\"RABBITMQ_USER\"",
@@ -2072,7 +2124,7 @@
     "RABBITMQ_VHOST": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 359,
+        "line": 387,
         "kind": "os.environ.get",
         "name": "RABBITMQ_VHOST",
         "key_expr": "\"RABBITMQ_VHOST\"",
@@ -2084,7 +2136,7 @@
     "REDIS_SSL_CA_CERTS": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 266,
+        "line": 290,
         "kind": "os.environ.get",
         "name": "REDIS_SSL_CA_CERTS",
         "key_expr": "\"REDIS_SSL_CA_CERTS\"",
@@ -2094,7 +2146,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 267,
+        "line": 291,
         "kind": "os.environ[...]",
         "name": "REDIS_SSL_CA_CERTS",
         "key_expr": "\"REDIS_SSL_CA_CERTS\"",
@@ -2106,7 +2158,7 @@
     "REDIS_SSL_CERT_REQS": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 264,
+        "line": 288,
         "kind": "os.environ.get",
         "name": "REDIS_SSL_CERT_REQS",
         "key_expr": "\"REDIS_SSL_CERT_REQS\"",
@@ -2118,7 +2170,7 @@
     "REDIS_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 249,
+        "line": 273,
         "kind": "os.environ.get",
         "name": "REDIS_URL",
         "key_expr": "\"REDIS_URL\"",
@@ -2178,7 +2230,7 @@
     "SESSION_COOKIE_AGE": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 425,
+        "line": 456,
         "kind": "os.environ.get",
         "name": "SESSION_COOKIE_AGE",
         "key_expr": "\"SESSION_COOKIE_AGE\"",
@@ -2190,7 +2242,7 @@
     "SESSION_COOKIE_NAME": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 426,
+        "line": 457,
         "kind": "os.environ.get",
         "name": "SESSION_COOKIE_NAME",
         "key_expr": "\"SESSION_COOKIE_NAME\"",
@@ -2202,7 +2254,7 @@
     "SESSION_SAVE_EVERY_REQUEST": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 428,
+        "line": 459,
         "kind": "os.environ.get",
         "name": "SESSION_SAVE_EVERY_REQUEST",
         "key_expr": "\"SESSION_SAVE_EVERY_REQUEST\"",
@@ -2236,7 +2288,7 @@
     "SIGNED_URL_EXPIRATION": [
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 40,
+        "line": 47,
         "kind": "os.environ.get",
         "name": "SIGNED_URL_EXPIRATION",
         "key_expr": "\"SIGNED_URL_EXPIRATION\"",
@@ -2248,7 +2300,7 @@
     "SKIP_ENV_VAR": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 401,
+        "line": 432,
         "kind": "os.environ.get",
         "name": "SKIP_ENV_VAR",
         "key_expr": "\"SKIP_ENV_VAR\"",
@@ -2272,7 +2324,7 @@
     "SPACE_BASE_PATH": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 453,
+        "line": 484,
         "kind": "os.environ.get",
         "name": "SPACE_BASE_PATH",
         "key_expr": "\"SPACE_BASE_PATH\"",
@@ -2284,7 +2336,7 @@
     "SPACE_BASE_URL": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 450,
+        "line": 481,
         "kind": "os.environ.get",
         "name": "SPACE_BASE_URL",
         "key_expr": "\"SPACE_BASE_URL\"",
@@ -2316,7 +2368,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 392,
+        "line": 423,
         "kind": "os.environ.get",
         "name": "UNSPLASH_ACCESS_KEY",
         "key_expr": "\"UNSPLASH_ACCESS_KEY\"",
@@ -2350,7 +2402,7 @@
     "USE_MINIO": [
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 329,
+        "line": 353,
         "kind": "os.environ.get",
         "name": "USE_MINIO",
         "key_expr": "\"USE_MINIO\"",
@@ -2360,7 +2412,7 @@
       },
       {
         "file": "apps/api/plane/settings/storage.py",
-        "line": 42,
+        "line": 62,
         "kind": "os.environ.get",
         "name": "USE_MINIO",
         "key_expr": "\"USE_MINIO\"",
@@ -2466,7 +2518,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 350,
+        "line": 374,
         "kind": "os.environ.get",
         "name": "WEB_URL",
         "key_expr": "\"WEB_URL\"",
@@ -2476,7 +2528,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 421,
+        "line": 452,
         "kind": "os.environ.get",
         "name": "WEB_URL",
         "key_expr": "\"WEB_URL\"",
@@ -2486,7 +2538,7 @@
       },
       {
         "file": "apps/api/plane/settings/common.py",
-        "line": 470,
+        "line": 503,
         "kind": "os.environ.get",
         "name": "WEB_URL",
         "key_expr": "\"WEB_URL\"",
@@ -2499,7 +2551,7 @@
   "dynamic_reads": [
     {
       "file": "apps/api/plane/authentication/adapter/base.py",
-      "line": 132,
+      "line": 148,
       "kind": "os.environ.get",
       "key_expr": "config_key",
       "has_default": true,
@@ -2526,9 +2578,18 @@
     },
     {
       "file": "apps/api/plane/settings/common.py",
-      "line": 481,
+      "line": 514,
       "kind": "os.environ.get",
       "key_expr": "env_var",
+      "has_default": false,
+      "default": null,
+      "dynamic": true
+    },
+    {
+      "file": "apps/api/plane/settings/common.py",
+      "line": 220,
+      "kind": "os.environ.get",
+      "key_expr": "name",
       "has_default": false,
       "default": null,
       "dynamic": true

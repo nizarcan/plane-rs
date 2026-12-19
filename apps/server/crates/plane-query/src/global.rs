@@ -15,8 +15,8 @@
 //! * the envelope key order is `prev_cursor, cursor, next_cursor,
 //!   prev_page_results, next_page_results, page_count, total_results,
 //!   total_pages, results`,
-//! * a malformed cursor raises `ValueError` out of `PaginateCursor.from_string`,
-//!   which no view catches: the request is a 500, not a 400,
+//! * a malformed cursor (or a page size <= 0 / negative page) raises DRF's
+//!   `ParseError("Invalid cursor parameter.")`, a 400 (`global_paginator.py:36-44`),
 //! * the rows are converted to the *user's* timezone before rendering
 //!   (`user_timezone_converter`), so `created_at`/`updated_at` carry an offset
 //!   like `+09:00` instead of `Z`.
@@ -53,21 +53,22 @@ impl PaginateCursor {
     pub fn from_string(text: &str) -> Result<Self, QueryError> {
         let bits: Vec<&str> = text.split(':').collect();
         if bits.len() != 3 {
-            return Err(QueryError::unsupported(
-                "Invalid cursor format: Cursor must be in the format 'value:offset:is_prev'",
-            ));
+            return Err(QueryError::parse("Invalid cursor parameter."));
         }
         let parse = |value: &str| -> Result<i64, QueryError> {
-            value
-                .trim()
-                .parse::<i64>()
-                .map_err(|error| QueryError::unsupported(format!("Invalid cursor format: {error}")))
+            plane_core::py::int(value).map_err(|_| QueryError::parse("Invalid cursor parameter."))
         };
-        Ok(Self {
+        let cursor = Self {
             current_page_size: parse(bits[0])?,
             current_page: parse(bits[1])?,
             offset: parse(bits[2])?,
-        })
+        };
+        // The page size divides the result count and the page is a slice index,
+        // so a page size of 0 or less, or a negative page, is not a valid cursor.
+        if cursor.current_page_size <= 0 || cursor.current_page < 0 {
+            return Err(QueryError::parse("Invalid cursor parameter."));
+        }
+        Ok(cursor)
     }
 }
 
@@ -120,11 +121,6 @@ pub async fn page_with(
     let base = query.filtered_base();
     let total_results = count(client, &base).await?;
     let page_size = cursor_object.current_page_size.min(PAGINATOR_MAX_LIMIT);
-    if page_size <= 0 {
-        return Err(QueryError::unsupported(
-            "division by zero in total_pages (page size is not positive)",
-        ));
-    }
     let total_pages = if total_results == 0 {
         0
     } else {
@@ -263,6 +259,18 @@ mod tests {
                 offset: 0
             }
         );
-        assert!(PaginateCursor::from_string("10:2").is_err());
+        assert!(matches!(
+            PaginateCursor::from_string("10:2"),
+            Err(QueryError::Api(error)) if error.message == "Invalid cursor parameter."
+        ));
+        for cursor in ["0:0:0", "-1:0:0", "10:-1:0", "a:0:0", "10:b:0", "10:0:c"] {
+            assert!(
+                matches!(
+                    PaginateCursor::from_string(cursor),
+                    Err(QueryError::Api(error)) if error.message == "Invalid cursor parameter."
+                ),
+                "{cursor}"
+            );
+        }
     }
 }

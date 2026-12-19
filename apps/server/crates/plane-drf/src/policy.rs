@@ -350,6 +350,7 @@ pub fn initial_issue_hidden_from_guest(view: &str) -> bool {
     matches!(
         view,
         "plane.app.views.issue.link.IssueLinkViewSet"
+            | "plane.app.views.issue.reaction.IssueReactionViewSet"
             | "plane.app.views.issue.subscriber.IssueSubscriberViewSet"
     )
 }

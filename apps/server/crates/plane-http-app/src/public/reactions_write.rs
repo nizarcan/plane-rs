@@ -455,6 +455,18 @@ async fn validate_reaction(
     if serializer.missing_required("reaction") {
         serializer.push_error("reaction", write::Detail::required());
     }
+    // `validate_reaction` calls `validate_reaction_value`
+    // (`plane/app/serializers/issue.py:164-165,421-422` and
+    // `plane/space/serializer/issue.py:164-165,421-422`): dash-separated
+    // decimal code points only, raised after CharField succeeds.
+    if let Some(value) = &reaction
+        && !crate::write::description::is_valid_reaction_value(value)
+    {
+        serializer.push_error(
+            "reaction",
+            write::Detail::new("Invalid reaction", "invalid"),
+        );
+    }
     if with_audit_fields {
         use crate::write::generated::issue_reaction_serializer as reaction_fields;
         serializer

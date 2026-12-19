@@ -12,19 +12,21 @@
 //! | `IntakeIssue.objects.get(issue_id=…, …, intake_id=…)` (`:336,487`) | `plane_http_app::intake::write_queries::INTAKE_ISSUE_FOR_ISSUE` |
 //! | `State.objects.create(...)`'s H19 aggregate (`:183-191`) | `plane_http_app::states::queries::STATE_SEQUENCE_MAX` |
 //! | `State.objects.create(...)` (`:183-191`) | `plane_http_app::states::queries::STATE_INSERT` |
-//! | `ProjectMember.objects.filter(role=20 …).exists()` (`:501-507`) | `plane_http_app::projects::queries::PROJECT_MEMBER_ADMIN_EXISTS` |
-//! | `WorkspaceMember.objects.filter(role=20 …).exists()` (`:508-510`) | `plane_http_app::projects::queries::WORKSPACE_ADMIN_EXISTS` |
+//! | `ProjectMember.objects.filter(role=20 …).exists()` (`:501-507`, `:525-531`) | `plane_http_app::projects::queries::PROJECT_MEMBER_ADMIN_EXISTS` |
+//! | `WorkspaceMember.objects.filter(role=20 …).exists()` (`:508-510`, `:532-534`) | `plane_http_app::projects::queries::WORKSPACE_ADMIN_EXISTS` |
 //!
 //! What is new here:
 //!
 //! * `Project.objects.get(workspace__slug, pk)` — the project lookup the three
-//!   verbs share (`:160,250,326,477`);
+//!   verbs share (`:167-169,250,326,477`);
 //! * the list/detail queryset with its snooze window and the restricted-guest
 //!   scope (`:66-90`, `:244-268`);
-//! * `State.triage_objects.filter(...).first()` (`:180`);
+//! * `State.triage_objects.filter(...).first()` (`:189`);
 //! * the two `intake_issues` INSERT/UPDATE statements;
 //! * the issue's state/label/assignee loads for the nested `issue_detail`;
-//! * `ProjectMember.objects.get(...)`'s role (`:344-349`).
+//! * `ProjectMember.objects.get(...)`'s role (`:344-349`);
+//! * the PATCH authorisation's `Issue` creator lookup (`:372`) and the
+//!   `duplicate_to` target project lookup (`serializers/intake.py:114-118`).
 
 use plane_db::Query;
 use plane_db::plane_query;
@@ -82,6 +84,36 @@ plane_query! {
        AND pm.member_id = $3 AND pm.is_active \
      LIMIT 21",
     [("role", Int2)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(pk=issue_id, project_id=project_id,
+    /// created_by=request.user).exists()` (`api/views/intake.py:370-376`).
+    ///
+    /// `Issue.objects` is the inherited `SoftDeletionManager`
+    /// (`plane/db/mixins.py:56-58`) — **not** `issue_objects` — so the only
+    /// implicit predicate is `deleted_at IS NULL`; a deleted, triage, archived
+    /// or draft issue still matches if its creator is the caller.
+    ///
+    /// Bind order: `$1` issue id, `$2` project id, `$3` caller user id.
+    ISSUE_CREATOR_EXISTS = "v1_intake_issue_creator_exists",
+    "SELECT 1 AS \"exists\" FROM issues i \
+     WHERE i.deleted_at IS NULL AND i.id = $1 AND i.project_id = $2 \
+       AND i.created_by_id = $3 \
+     LIMIT 1",
+    [("exists", Int4)]
+}
+
+plane_query! {
+    /// `value.project_id` in `IntakeIssueUpdateSerializer.validate_duplicate_to`
+    /// (`plane/api/serializers/intake.py:114-118`). The field's generated
+    /// `PrimaryKeyRelatedField` lookup already proved the issue exists through
+    /// its `IssueManager`; this reads the loaded instance's project id.
+    ///
+    /// Bind order: `$1` issue id.
+    ISSUE_PROJECT_ID_FOR_DUPLICATE = "v1_intake_issue_project_for_duplicate",
+    "SELECT i.project_id FROM issues i WHERE i.id = $1 LIMIT 1",
+    [("project_id", Uuid)]
 }
 
 plane_query! {
@@ -457,6 +489,8 @@ pub static ALL_QUERIES: &[&Query] = &[
     &PROJECT_FOR_INTAKE,
     &TRIAGE_STATE_FOR_PROJECT,
     &PROJECT_MEMBER_FOR_INTAKE,
+    &ISSUE_CREATOR_EXISTS,
+    &ISSUE_PROJECT_ID_FOR_DUPLICATE,
     &INTAKE_ISSUES_PAGE,
     &INTAKE_ISSUES_PAGE_FOR_CREATOR,
     &INTAKE_ISSUES_COUNT,

@@ -24,7 +24,7 @@
 //! `restart: no` (`docker-compose.yml:91`) does not stop an operator from
 //! starting two migrators.
 //!
-//! Django at the pinned commit (`PROGRESS.md:12`, `290383d7f9`) ends at
+//! Django at the pinned commit (`PROGRESS.md`, `08190e956a`) ends at
 //! `db:0125_reset_project_deploy_board_identity` and
 //! `license:0006_instance_is_current_version_deprecated`
 //! (`apps/api/migrations_lockfile.txt:9-10`). The 66 `RunPython` steps are
@@ -53,7 +53,7 @@ pub const DJANGO_MIGRATIONS: &str = include_str!("../../../deploy/schema/django_
 /// `plane_jobs.meta.django_baseline`. A database this binary created carries
 /// this exact value; a different one was created by another binary version and
 /// is refused rather than mixed.
-pub const BASELINE_ID: &str = "db:0125_reset_project_deploy_board_identity,license:0006_instance_is_current_version_deprecated";
+pub const BASELINE_ID: &str = "db:0127_clear_workspace_invitation_message,license:0006_instance_is_current_version_deprecated";
 
 /// What the migrator did. Printed by `main`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn baseline_files_are_embedded_and_parse() {
         let migrations = parse_migrations(DJANGO_MIGRATIONS);
-        assert_eq!(migrations.len(), 167);
+        assert_eq!(migrations.len(), 169);
         assert!(BASELINE_SQL.contains("CREATE TABLE public.django_migrations"));
         assert!(BASELINE_SQL.contains("CREATE TABLE public.issues"));
         assert_eq!(
@@ -404,7 +404,7 @@ mod tests {
                 .iter()
                 .rfind(|(app, _)| app == "db")
                 .map(|(_, name)| name.as_str()),
-            Some("0125_reset_project_deploy_board_identity")
+            Some("0127_clear_workspace_invitation_message")
         );
         assert_eq!(
             migrations

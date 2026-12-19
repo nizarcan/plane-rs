@@ -32,7 +32,7 @@ plane_query! {
     "SELECT p.name AS name, p.workspace_id AS workspace_id, \
      p.description_json AS description_json, \
      p.description_html AS description_html, p.owned_by_id AS owned_by_id, \
-     p.access AS access, p.color AS color, p.parent_id AS parent_id, \
+     p.access AS access, p.color AS color, \
      p.archived_at AS archived_at, p.is_locked AS is_locked, \
      p.view_props AS view_props, p.logo_props AS logo_props, \
      p.is_global AS is_global, p.moved_to_page AS moved_to_page, \
@@ -52,7 +52,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("archived_at", Date),
         ("is_locked", Bool),
         ("view_props", Jsonb),
@@ -87,11 +86,11 @@ plane_query! {
      (created_at, updated_at, created_by_id, updated_by_id, deleted_at, id, \
       workspace_id, name, description_json, description_binary, \
       description_html, description_stripped, owned_by_id, access, color, \
-      parent_id, archived_at, is_locked, view_props, logo_props, is_global, \
+      archived_at, is_locked, view_props, logo_props, is_global, \
       moved_to_page, moved_to_project, sort_order, external_id, \
       external_source) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-      $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
+      $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)",
     []
 }
 
@@ -150,7 +149,7 @@ plane_query! {
     /// Bind order: `$1` page id.
     PAGE_DUPLICATE_REREAD = "pages_duplicate_reread",
     "SELECT p.id AS id, p.name AS name, p.owned_by_id AS owned_by_id, \
-     p.access AS access, p.color AS color, p.parent_id AS parent_id, \
+     p.access AS access, p.color AS color, \
      p.is_locked AS is_locked, p.archived_at AS archived_at, \
      p.workspace_id AS workspace_id, p.created_at AS created_at, \
      p.updated_at AS updated_at, p.created_by_id AS created_by_id, \
@@ -169,7 +168,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("is_locked", Bool),
         ("archived_at", Date),
         ("workspace_id", Uuid),

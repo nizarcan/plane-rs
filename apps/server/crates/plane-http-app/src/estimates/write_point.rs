@@ -52,7 +52,7 @@
 //! `old_estimate_point.delete()` only run once the point was found.
 
 use plane_core::error::{APPLICATION_JSON, ApiError};
-use plane_db::models::estimate::EstimatePoint;
+use plane_db::models::estimate::{Estimate, EstimatePoint};
 use plane_drf::error::ViewError;
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_jobs::celery::args::TaskArg;
@@ -66,7 +66,7 @@ use crate::issues::write_issue::publish_issue_activity;
 use crate::views::write_support::{self, Body, body_get};
 use crate::write::fields::{self, Raw};
 use crate::write::generated::estimate_point_serializer;
-use crate::write::{self, Serializer, Value};
+use crate::write::{self, Serializer};
 
 // ---------------------------------------------------------------------------
 // create
@@ -102,18 +102,32 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         // `Estimate.objects.filter(pk=…, workspace__slug=…, project_id=…)
         // .first()` (`:163-172`): the default manager, so a soft-deleted
         // estimate is "Estimate not found" too.
-        let found = client
+        let Some(found) = client
             .query_opt(
                 crate::estimates::queries::ESTIMATE_BY_ID.sql,
                 &[&estimate_id, &slug, &project_id],
             )
             .await
-            .map_err(ViewError::from)?;
-        if found.is_none() {
+            .map_err(ViewError::from)?
+        else {
             return Ok(write::error_body(404, "Estimate not found"));
+        };
+        let estimate = Estimate::from_row(&found, 0)
+            .map_err(|error| ViewError::Unknown(format!("decoding the estimate row: {error}")))?;
+
+        // `if estimate.type == "points" and not is_numeric_estimate(value):`
+        // (`plane/app/views/estimate/base.py:175-176`), on the raw request
+        // value before field preparation.
+        if estimate.r#type == "points"
+            && !plane_core::estimate::is_numeric_estimate(&body_str(&value_body))
+        {
+            return Ok(write::error_body(
+                400,
+                plane_core::estimate::NON_NUMERIC_ESTIMATE_ERROR,
+            ));
         }
 
-        // `key = request.data.get("key", 0)` / `value = …` (`:173-174`) through
+        // `key = request.data.get("key", 1)` / `value = …` (`:173-174`) through
         // Django's `IntegerField`/`CharField` preparation. The defaults are
         // unreachable (the guard above refused both).
         let key = prep_int(&key_body)?
@@ -253,12 +267,37 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
                 "Estimate points are required",
             ));
         }
-        if let Some(Value::Text(value)) = values.get("value")
+        let value_text = values.text("value");
+        if let Some(value) = value_text
             && value.chars().count() > 20
         {
             return Ok(write::field_string_error(
                 "non_field_errors",
                 "Value can't be more than 20 characters",
+            ));
+        }
+        // `estimate_type = self.instance.estimate.type` and the numeric check
+        // (`plane/app/serializers/estimate.py:24-27`): the forward FK lookup
+        // runs on every successful validation, then rejects a non-numeric
+        // points value.
+        let Some(type_row) = client
+            .query_opt(
+                write_point_queries::ESTIMATE_POINT_ESTIMATE_TYPE.sql,
+                &[&point.estimate_id],
+            )
+            .await
+            .map_err(ViewError::from)?
+        else {
+            return Err(ViewError::ObjectDoesNotExist);
+        };
+        let estimate_type: String = type_row.try_get(0).map_err(ViewError::from)?;
+        if let Some(value) = value_text
+            && estimate_type == "points"
+            && !plane_core::estimate::is_numeric_estimate(value)
+        {
+            return Ok(write::field_string_error(
+                "non_field_errors",
+                plane_core::estimate::NON_NUMERIC_ESTIMATE_ERROR,
             ));
         }
 

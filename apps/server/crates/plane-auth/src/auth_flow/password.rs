@@ -38,10 +38,66 @@
 
 use tokio::task::JoinError;
 
+use plane_cache::{Client as CacheClient, Error as CacheError, PyValue};
+
 /// `ZXCVBN_MAX_LENGTH` (`password.py:11`).
 pub const ZXCVBN_MAX_LENGTH: usize = 128;
 /// The minimum score `is_password_strong` accepts.
 pub const MIN_SCORE: u8 = 3;
+
+/// `FORGOT_PASSWORD_EMAILS_PER_RECIPIENT` (`password.py:18`).
+pub const FORGOT_PASSWORD_EMAILS_PER_RECIPIENT: i64 = 5;
+/// `FORGOT_PASSWORD_WINDOW` (`password.py:19`): reset emails per recipient per
+/// hour, across all clients.
+pub const FORGOT_PASSWORD_WINDOW: i64 = 3600;
+
+/// Python's `str.strip()`: `str.isspace()` also counts U+001C..U+001F.
+fn python_strip(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    })
+}
+
+/// `f"forgot_password_issued:{str(email).strip().lower()}"`
+/// (`password.py:25`).
+#[must_use]
+pub fn forgot_password_email_key(email: &str) -> String {
+    let lowered = email.to_lowercase();
+    format!("forgot_password_issued:{}", python_strip(&lowered))
+}
+
+/// `forgot_password_email_allowed(email)` (`password.py:23-33`): count a reset
+/// email for this recipient; `false` once the hourly cap is spent.
+///
+/// The window starts at the first `cache.add` and `incr` never extends it; a
+/// key that expires between `add` and `incr` (`ValueError` / [`CacheError::MissingKey`])
+/// starts a new window.
+///
+/// # Errors
+///
+/// A cache failure as [`CacheError`] (a 500 in Python).
+pub async fn forgot_password_email_allowed(
+    cache: &CacheClient<'_>,
+    email: &str,
+) -> Result<bool, CacheError> {
+    let key = forgot_password_email_key(email);
+    if cache
+        .add(&key, &PyValue::int(1), Some(FORGOT_PASSWORD_WINDOW))
+        .await?
+    {
+        return Ok(true);
+    }
+    match cache.incr(&key, 1).await {
+        Ok(count) => Ok(count <= FORGOT_PASSWORD_EMAILS_PER_RECIPIENT),
+        Err(CacheError::MissingKey { .. }) => {
+            cache
+                .set(&key, &PyValue::int(1), Some(FORGOT_PASSWORD_WINDOW))
+                .await?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
 
 /// The first and last [`ZXCVBN_MAX_LENGTH`] code points of `password`.
 ///
@@ -109,6 +165,18 @@ mod tests {
     #[test]
     fn a_strong_short_password_is_accepted() {
         assert!(is_password_strong("Tr0ub4dor&3xY9!qZ"));
+    }
+
+    #[test]
+    fn forgot_password_key_strips_and_lowercases() {
+        assert_eq!(
+            forgot_password_email_key("  MiXeD@Example.COM \u{1f}"),
+            "forgot_password_issued:mixed@example.com"
+        );
+        assert_eq!(
+            forgot_password_email_key("user@example.com"),
+            "forgot_password_issued:user@example.com"
+        );
     }
 
     #[test]

@@ -47,6 +47,11 @@ struct InviteRow {
 /// (`plane/app/views/workspace/invite.py:263-273`).
 fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
+        // `if not can_claim_invites_by_email(request.user): return Response([], 200)`
+        // (`invite.py:296-298`).
+        if !support::can_claim_invites_by_email(ctx) {
+            return Ok(ViewResponse::raw(200, APPLICATION_JSON, b"[]".to_vec()));
+        }
         let email = support::user_email(ctx)?;
         let client = crate::common::client(ctx)?;
         let statement = queries::INVITES_BY_EMAIL.prepare(client).await?;

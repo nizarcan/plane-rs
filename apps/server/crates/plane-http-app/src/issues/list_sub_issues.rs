@@ -33,6 +33,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use deadpool_postgres::Client;
+use plane_db::plane_query;
 use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
@@ -45,6 +46,7 @@ use plane_query::sql::{Frag, Select, Value};
 use uuid::Uuid;
 
 use super::list_common::{client, kwarg_text, kwarg_uuid, rendered, user_id, user_timezone};
+use crate::issues::sub_resources::sub_common as shared;
 
 /// Register `SubIssuesEndpoint.get`.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
@@ -179,15 +181,50 @@ impl Column {
     }
 }
 
+plane_query! {
+    /// `ProjectMember.objects.filter(workspace__slug=slug, project_id=project_id,
+    /// member=request.user, role=ROLE.GUEST.value, is_active=True,
+    /// project__guest_view_all_features=False).exists()` — the sub-issues
+    /// creator filter (`plane/app/views/issue/sub_issue.py:152-174`).
+    ///
+    /// Bind order: `$1` workspace slug, `$2` project id, `$3` member id.
+    SUB_ISSUES_RESTRICTED_GUEST = "issues_sub_issues_restricted_guest",
+    "SELECT 1 FROM project_members pm \
+     INNER JOIN projects p ON p.id = pm.project_id \
+     INNER JOIN workspaces w ON w.id = pm.workspace_id \
+     WHERE pm.deleted_at IS NULL AND pm.is_active AND pm.member_id = $3 \
+       AND pm.project_id = $2 AND pm.role = 5 AND NOT p.guest_view_all_features \
+       AND w.slug = $1 LIMIT 1",
+    [("exists", Int4)]
+}
+
 /// `SubIssuesEndpoint.get`.
 fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
         let slug = kwarg_text(ctx, "slug")?;
         let project_id: Uuid = kwarg_uuid(ctx, "project_id")?;
         let issue_id: Uuid = kwarg_uuid(ctx, "issue_id")?;
-        let _user = user_id(ctx)?;
+        let user = user_id(ctx)?;
         let client = client(ctx)?;
         let timezone = user_timezone(ctx);
+
+        // A restricted guest may only see the sub-issues of issues they
+        // created, mirroring the issue-detail visibility rule
+        // (`sub_issue.py:38-44`).
+        if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user).await? {
+            return Ok(shared::hidden_response());
+        }
+
+        // Restrict guests without full feature access to sub-issues they
+        // created, mirroring IssueViewSet.list (`sub_issue.py:154-176`).
+        let restricted_guest = client
+            .query_opt(
+                SUB_ISSUES_RESTRICTED_GUEST.sql,
+                &[&slug, &project_id, &user],
+            )
+            .await
+            .map_err(ViewError::from)?
+            .is_some();
 
         // `Issue.issue_objects.filter(parent_id=…, workspace__slug=…, project_id=…)`
         // (`sub_issue.py:40-44`), with the URL parent bound so a parent from
@@ -197,7 +234,7 @@ fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError
             project_id: Some(project_id),
             // No `.distinct()` and no grouper predicate.
             distinct: false,
-            created_by: None,
+            created_by: restricted_guest.then_some(user),
         };
         let query = plane_query::issue::query::IssueQuery {
             scope,

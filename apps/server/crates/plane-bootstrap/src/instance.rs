@@ -39,11 +39,6 @@ use crate::config_variables;
 pub const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/makeplane/plane/releases/latest";
 
-/// The version embedded from `apps/api/package.json` (`"version": "1.5.0"`),
-/// because the distroless image ships no files (`plans/CUTOVER.md` §3). The
-/// unit test below pins it to the real file at build time.
-pub const PACKAGE_VERSION: &str = "1.5.0";
-
 /// The GitHub JSON `tag_name`, or the fallback. `None` is Python's `None` (a
 /// JSON `null` tag), which Django stores as SQL `NULL`.
 async fn latest_version(latest_url: &str, fallback: &str) -> Option<String> {
@@ -103,13 +98,19 @@ async fn latest_version(latest_url: &str, fallback: &str) -> Option<String> {
     }
 }
 
-/// `check_for_current_version` (`register_instance.py:28-38`): `APP_VERSION`
-/// when set and non-empty, else `package.json`'s `version`.
+/// `check_for_current_version` (`register_instance.py:28-38`): only
+/// `APP_VERSION`; a leading `v` before a digit is stripped because the admin
+/// UI adds it. Missing/blank yields the empty string.
 #[must_use]
 pub fn current_version(settings: &Settings) -> String {
-    match settings.runtime.app_version.as_deref() {
-        Some(value) if !value.is_empty() => value.to_string(),
-        _ => PACKAGE_VERSION.to_string(),
+    let raw = settings.runtime.app_version.as_deref().unwrap_or("").trim();
+    if raw.is_empty() {
+        println!("APP_VERSION is not set; the instance version will be empty");
+        return String::new();
+    }
+    match raw.strip_prefix('v') {
+        Some(rest) if rest.starts_with(|ch: char| ch.is_ascii_digit()) => rest.to_string(),
+        _ => raw.to_string(),
     }
 }
 
@@ -289,22 +290,27 @@ pub async fn configure_instance(client: &Client, settings: &Settings) -> Result<
 mod tests {
     use super::*;
 
-    /// The embedded version is the oracle's `apps/api/package.json` version.
-    /// The test reads the cached oracle; without it (a plain `cargo test` in a
-    /// checkout that never ran `oracle.sh fetch`) it prints a notice and skips.
     #[test]
-    fn package_version_matches_apps_api() {
-        let path = plane_oracle::api_dir().join("package.json");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            eprintln!(
-                "package version test: {} is absent; run tools/upstream/oracle.sh fetch",
-                path.display()
-            );
-            return;
+    fn current_version_comes_from_app_version_only() {
+        let settings = |value: Option<&str>| {
+            let mut env =
+                plane_core::config::EnvMap::new().set("REDIS_URL", "redis://127.0.0.1:6379/0");
+            if let Some(value) = value {
+                env = env.set("APP_VERSION", value);
+            }
+            plane_core::config::Settings::from_source(&env, plane_core::config::Role::Api)
+                .expect("settings")
         };
-        let package: serde_json::Value =
-            serde_json::from_str(&text).expect("apps/api/package.json parses");
-        assert_eq!(package["version"], PACKAGE_VERSION);
+        // Missing or blank APP_VERSION is the empty string, not package.json.
+        assert_eq!(current_version(&settings(None)), "");
+        assert_eq!(current_version(&settings(Some("   "))), "");
+        // Release tags keep their digits only; the admin UI adds the "v".
+        assert_eq!(current_version(&settings(Some("v1.5.2"))), "1.5.2");
+        assert_eq!(current_version(&settings(Some("  v1.5.2  "))), "1.5.2");
+        assert_eq!(current_version(&settings(Some("1.5.2"))), "1.5.2");
+        // A "v" not followed by a digit is kept verbatim.
+        assert_eq!(current_version(&settings(Some("vnext"))), "vnext");
+        assert_eq!(current_version(&settings(Some("v"))), "v");
     }
 
     #[test]

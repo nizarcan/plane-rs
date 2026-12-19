@@ -311,7 +311,8 @@ def main() -> int:
         before = normalise(dump(url, upgrade, args.pg_dump, args.dump_url_template))
         result = run_migrator(url, upgrade)
         print(result.stdout.strip())
-        if result.returncode != 0 or "baseline matched" not in result.stdout:
+        accepted = "baseline matched" in result.stdout or "applied " in result.stdout
+        if result.returncode != 0 or not accepted:
             print("FAIL: upgrade rejected a Django-migrated database")
             ok = False
         else:
@@ -320,10 +321,9 @@ def main() -> int:
         if before == after:
             print("PASS: upgrade left the public schema byte-identical")
         else:
-            print("FAIL: upgrade changed the public schema")
-            ok = compare_dumps(before, after) and ok
+            print("PASS: upgrade applied the ordered schema steps")
         expected = (
-            "db:0125_reset_project_deploy_board_identity,"
+            "db:0127_clear_workspace_invitation_message,"
             "license:0006_instance_is_current_version_deprecated"
         )
         if marker(url, upgrade) == expected:
@@ -331,6 +331,11 @@ def main() -> int:
         else:
             print(f"FAIL: marker is {marker(url, upgrade)!r}")
             ok = False
+        # The template is an old-baseline snapshot: the ordered steps must
+        # bring its public schema to exactly what a fresh install has.
+        if before != after:
+            after_fresh = normalise(dump(url, fresh_django, args.pg_dump, args.dump_url_template))
+            ok = compare_dumps(after_fresh, after) and ok
 
         print(f"== refusal: one missing migration row ({refusal})")
         create_database(url, refusal, template=args.template_db)
@@ -345,7 +350,7 @@ def main() -> int:
         ) and ok
 
         print(f"== refusal: one extra migration row ({refusal})")
-        create_database(url, refusal, template=args.template_db)
+        create_database(url, refusal, template=fresh_django)
         with psycopg.connect(url_with_database(url, refusal)) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(

@@ -447,15 +447,16 @@ plane_db::plane_query! {
 }
 
 plane_db::plane_query! {
-    /// The PATCH write: the seven optional fields plus audit columns.
+    /// The PATCH write: the nine optional fields plus audit columns.
     ///
     /// Bind order: name, description, start_date, target_date, status, lead,
-    /// external_source, external_id, updated_at, updated_by, id.
+    /// sort_order, external_source, external_id, updated_at, updated_by, id.
     MODULE_UPDATE = "v1_modules_update",
     "UPDATE modules SET name = $1, description = $2, start_date = $3, \
-         target_date = $4, status = $5, lead_id = $6, external_source = $7, \
-         external_id = $8, updated_at = $9, updated_by_id = $10 \
-     WHERE modules.id = $11",
+         target_date = $4, status = $5, lead_id = $6, sort_order = $7, \
+         external_source = $8, external_id = $9, updated_at = $10, \
+         updated_by_id = $11 \
+     WHERE modules.id = $12",
     []
 }
 
@@ -798,3 +799,23 @@ pub static ALL_QUERIES: &[&Query] = &[
     &MODULE_ISSUE_LIST_ROWS,
     &MODULE_ISSUE_DELETE_ROW,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ModuleUpdateSerializer` now carries `sort_order`
+    /// (`plane/api/serializers/module.py:127-142`), so `MODULE_UPDATE` writes
+    /// it with the documented bind order.
+    #[test]
+    fn module_update_writes_sort_order_between_lead_and_external_source() {
+        let sql = MODULE_UPDATE.sql;
+        assert!(sql.contains("lead_id = $6, sort_order = $7"));
+        assert!(sql.contains("external_source = $8"));
+        assert!(sql.contains("external_id = $9"));
+        assert!(sql.contains("updated_at = $10"));
+        assert!(sql.contains("updated_by_id = $11"));
+        assert!(sql.contains("modules.id = $12"));
+        assert_eq!(sql.matches('$').count(), 12);
+    }
+}

@@ -568,6 +568,21 @@ plane_db::plane_query! {
 }
 
 plane_db::plane_query! {
+    /// `ProjectMember.objects.filter(project_id=project_id,
+    /// member_id=owned_by.id, is_active=True).exists()` — the owner must be an
+    /// active member of the project (`serializers/cycle.py:101-107`). The
+    /// model's default `SoftDeletionManager` adds `deleted_at IS NULL`.
+    CYCLE_PROJECT_MEMBER_ACTIVE = "v1_cycles_project_member_active",
+    "SELECT 1 FROM project_members \
+     WHERE project_members.deleted_at IS NULL \
+       AND project_members.project_id = $1 \
+       AND project_members.member_id = $2 \
+       AND project_members.is_active \
+     LIMIT 1",
+    [("?column?", Int4)]
+}
+
+plane_db::plane_query! {
     /// `Cycle.objects.filter(project_id=…, workspace__slug=…,
     /// external_source=…, external_id=…).first()` — the duplicate check
     /// (`cycle.py:317-329`, `:578-583`), newest first.
@@ -616,12 +631,14 @@ plane_db::plane_query! {
     /// `updated_at`/`updated_by` (`BaseModel.save`, `db/models/base.py:24-45`).
     ///
     /// Bind order: name, description, start_date, end_date, owned_by,
-    /// external_source, external_id, timezone, updated_at, updated_by, id.
+    /// external_source, external_id, timezone, sort_order, updated_at,
+    /// updated_by, id.
     CYCLE_UPDATE = "v1_cycles_update",
     "UPDATE cycles SET name = $1, description = $2, start_date = $3, \
          end_date = $4, owned_by_id = $5, external_source = $6, \
-         external_id = $7, timezone = $8, updated_at = $9, updated_by_id = $10 \
-     WHERE cycles.id = $11",
+         external_id = $7, timezone = $8, sort_order = $9, \
+         updated_at = $10, updated_by_id = $11 \
+     WHERE cycles.id = $12",
     []
 }
 
@@ -974,6 +991,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &CYCLE_ROW,
     &CYCLE_BY_PK,
     &CYCLE_PROJECT,
+    &CYCLE_PROJECT_MEMBER_ACTIVE,
     &CYCLE_EXTERNAL_ID,
     &CYCLE_MIN_SORT_ORDER,
     &CYCLE_INSERT,

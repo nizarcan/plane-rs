@@ -56,6 +56,7 @@ pub fn default_analytics<'a>(
             QueryBase::issue_objects()
                 .workspace_slug(slug)
                 .project_members(member_id, true)
+                .visible_issues(member_id)
                 .legacy(&legacy, timezone)
         };
         let open = || {
@@ -154,7 +155,7 @@ pub fn project_stats<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
         let mut frag = Frag::raw("SELECT projects.id AS id");
         for field in &requested {
             frag.push_raw(", ");
-            frag.push(subquery(field));
+            frag.push(subquery(field, member_id));
             frag.push_raw(" AS ");
             frag.push_raw(field);
         }
@@ -238,10 +239,11 @@ fn requested_fields(fields: &str) -> Vec<&'static str> {
 }
 
 /// The correlated subquery one `project-stats` field selects
-/// (`base.py:445-484`).
-fn subquery(field: &str) -> Frag {
-    match field {
-        "total_issues" => Frag::raw(
+/// (`base.py:445-484`), including the restricted-guest exclusion on the two
+/// issue counts (`base.py:450-468`).
+fn subquery(field: &str, member_id: Uuid) -> Frag {
+    let sql = match field {
+        "total_issues" => {
             "(SELECT COUNT(U0.id) FROM issues U0 \
              LEFT OUTER JOIN states U1 ON (U0.state_id = U1.id) \
              INNER JOIN projects U2 ON (U0.project_id = U2.id) \
@@ -249,9 +251,9 @@ fn subquery(field: &str) -> Frag {
                AND NOT (U1.group = 'triage' AND U1.group IS NOT NULL) \
                AND NOT (U0.archived_at IS NOT NULL) \
                AND NOT (U2.archived_at IS NOT NULL) \
-               AND NOT U0.is_draft AND U0.project_id = projects.id)",
-        ),
-        "completed_issues" => Frag::raw(
+               AND NOT U0.is_draft AND U0.project_id = projects.id"
+        }
+        "completed_issues" => {
             "(SELECT COUNT(U0.id) FROM issues U0 \
              INNER JOIN states U1 ON (U0.state_id = U1.id) \
              INNER JOIN projects U2 ON (U0.project_id = U2.id) \
@@ -260,24 +262,49 @@ fn subquery(field: &str) -> Frag {
                AND NOT (U0.archived_at IS NOT NULL) \
                AND NOT (U2.archived_at IS NOT NULL) \
                AND NOT U0.is_draft AND U0.project_id = projects.id \
-               AND U1.group IN ('completed', 'cancelled'))",
-        ),
-        "total_cycles" => Frag::raw(
-            "(SELECT COUNT(U0.id) FROM cycles U0 \
-             WHERE U0.deleted_at IS NULL AND U0.project_id = projects.id)",
-        ),
-        "total_modules" => Frag::raw(
-            "(SELECT COUNT(U0.id) FROM modules U0 \
-             WHERE U0.deleted_at IS NULL AND U0.project_id = projects.id)",
-        ),
-        "total_members" => Frag::raw(
-            "(SELECT COUNT(U0.id) FROM project_members U0 \
-             INNER JOIN users U1 ON (U0.member_id = U1.id) \
-             WHERE U0.deleted_at IS NULL AND U0.is_active AND NOT U1.is_bot \
-               AND U0.project_id = projects.id)",
-        ),
-        _ => Frag::raw("0"),
+               AND U1.group IN ('completed', 'cancelled')"
+        }
+        "total_cycles" => {
+            return Frag::raw(
+                "(SELECT COUNT(U0.id) FROM cycles U0 \
+                 WHERE U0.deleted_at IS NULL AND U0.project_id = projects.id)",
+            );
+        }
+        "total_modules" => {
+            return Frag::raw(
+                "(SELECT COUNT(U0.id) FROM modules U0 \
+                 WHERE U0.deleted_at IS NULL AND U0.project_id = projects.id)",
+            );
+        }
+        "total_members" => {
+            return Frag::raw(
+                "(SELECT COUNT(U0.id) FROM project_members U0 \
+                 INNER JOIN users U1 ON (U0.member_id = U1.id) \
+                 WHERE U0.deleted_at IS NULL AND U0.is_active AND NOT U1.is_bot \
+                   AND U0.project_id = projects.id)",
+            );
+        }
+        _ => return Frag::raw("0"),
+    };
+    let mut frag = Frag::raw(sql);
+    if field == "total_issues" || field == "completed_issues" {
+        // `hidden_from_guest = Q(project_id__in=restricted) & ~Q(created_by=user)`
+        // and `.exclude(hidden_from_guest)` (`base.py:450-461`).
+        frag.push_raw(
+            " AND NOT (U0.project_id IN (SELECT hpm.project_id FROM project_members hpm \
+             INNER JOIN projects hp ON (hp.id = hpm.project_id) \
+             WHERE hpm.deleted_at IS NULL AND hpm.is_active AND hpm.member_id = ",
+        );
+        frag.push(Frag::bind(Value::Uuid(member_id)));
+        frag.push_raw(
+            " AND hpm.role = 5 AND NOT hp.guest_view_all_features) \
+             AND U0.created_by_id IS DISTINCT FROM ",
+        );
+        frag.push(Frag::bind(Value::Uuid(member_id)));
+        frag.push_raw(")");
     }
+    frag.push_raw(")");
+    frag
 }
 
 /// `SELECT SUM(issues.point)` — `None` when every row is NULL (or there are

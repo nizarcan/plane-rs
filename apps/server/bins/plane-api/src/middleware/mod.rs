@@ -103,7 +103,8 @@ pub async fn handle(State(state): State<SharedState>, request: Request) -> Respo
         query_string,
         parts.headers,
         peer_addr,
-    );
+    )
+    .with_num_proxies(state.settings.throttling.num_proxies);
     let method = ctx.method.clone();
     let mut body = Some(body);
 
@@ -688,7 +689,14 @@ mod tests {
     /// no security headers at all (HTTP_CONTRACT §A.1.3).
     #[tokio::test]
     async fn preflight_is_answered_by_the_first_layer() {
-        let state = state("postgresql://plane:plane@127.0.0.1:1/plane", "5242880");
+        let env = EnvMap::new()
+            .set("REDIS_URL", "redis://127.0.0.1:6379/0")
+            .set("DATABASE_URL", "postgresql://plane:plane@127.0.0.1:1/plane")
+            .set("FILE_SIZE_LIMIT", "5242880")
+            .set("ALLOWED_HOSTS", "*")
+            .set("WEB_URL", "http://127.0.0.1:18080")
+            .set("CORS_ALLOWED_ORIGINS", "http://localhost:3000");
+        let state = state_from_settings(&Settings::from_source(&env, Role::Api).expect("settings"));
         let (status, header_map, body) = call(
             state,
             Method::OPTIONS,

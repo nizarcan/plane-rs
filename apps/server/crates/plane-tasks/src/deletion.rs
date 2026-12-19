@@ -28,9 +28,9 @@
 //!      and **recurse in process** (a direct call, not `.delay()`).
 //! 3. Finally soft-delete the instance itself if it is still live.
 //!
-//! A failure inside one relation is printed and the loop continues
-//! (`:97-100`); there is no transaction around the run, so each statement
-//! commits on its own.
+//! A failure inside one relation is logged to `plane.exception` and the loop
+//! continues (`:102-105`); there is no transaction around the run, so each
+//! statement commits on its own.
 //!
 //! # `hard_delete` (`deletion_task.py:113-193`)
 //!
@@ -177,11 +177,11 @@ fn cascade<'a>(client: &'a Client, label: &'a str, pk: Uuid) -> BoxFuture<'a, Re
                     if let Err(error) =
                         set_null(client, child_model, &child.column, pk, filter).await
                     {
-                        tracing::warn!(
-                            target: "plane.tasks",
+                        tracing::error!(
+                            target: "plane.exception",
                             relation = %child.accessor,
                             error = %error,
-                            "Error handling relation; continuing"
+                            "Error handling relation"
                         );
                     }
                 }
@@ -189,14 +189,14 @@ fn cascade<'a>(client: &'a Client, label: &'a str, pk: Uuid) -> BoxFuture<'a, Re
                     let Some(child_model) = model_graph::models().model(&child.model) else {
                         continue;
                     };
-                    // Errors inside one relation are printed and skipped
-                    // (`:97-100`), including errors from the recursion.
+                    // Errors inside one relation are logged and skipped
+                    // (`:102-105`), including errors from the recursion.
                     if let Err(error) = cascade_relation(client, child, child_model, pk).await {
-                        tracing::warn!(
-                            target: "plane.tasks",
+                        tracing::error!(
+                            target: "plane.exception",
                             relation = %child.accessor,
                             error = %error,
-                            "Error handling relation; continuing"
+                            "Error handling relation"
                         );
                     }
                 }

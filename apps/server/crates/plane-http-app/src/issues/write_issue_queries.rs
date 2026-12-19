@@ -537,6 +537,53 @@ plane_query! {
     []
 }
 
+plane_query! {
+    /// `ProjectMember.objects.filter(workspace__slug=slug, project_id=project_id,
+    /// member=request.user, is_active=True, role=ROLE.ADMIN.value).exists() or
+    /// WorkspaceMember.objects.filter(workspace__slug=slug, member=request.user,
+    /// is_active=True, role=ROLE.ADMIN.value).exists()` and the not-admin
+    /// branch's `detach_sub_issues_not_created_by` helpers
+    /// (`plane/app/views/issue/base.py:729-739`).
+    ///
+    /// Bind order: `$1` workspace slug, `$2` project id, `$3` user id.
+    ISSUE_DELETE_ADMIN = "issues_write_delete_admin",
+    "SELECT EXISTS ( \
+       SELECT 1 FROM project_members pm \
+       INNER JOIN workspaces w ON pm.workspace_id = w.id \
+       WHERE pm.deleted_at IS NULL AND pm.is_active AND pm.project_id = $2 \
+         AND pm.member_id = $3 AND pm.role = 20 AND w.slug = $1) \
+     OR EXISTS ( \
+       SELECT 1 FROM workspace_members wm \
+       INNER JOIN workspaces w2 ON wm.workspace_id = w2.id \
+       WHERE wm.deleted_at IS NULL AND wm.is_active AND wm.member_id = $3 \
+         AND wm.role = 20 AND w2.slug = $1) AS is_admin",
+    [("is_admin", Bool)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(parent_id__in=frontier)` in
+    /// `detach_sub_issues_not_created_by` (`plane/utils/issue_delete.py:15-21`).
+    ///
+    /// Bind: `$1` frontier issue ids.
+    SUB_ISSUE_CHILDREN = "issues_write_sub_issue_children",
+    "SELECT id FROM issues WHERE deleted_at IS NULL AND parent_id = ANY($1::uuid[])",
+    [("id", Uuid)]
+}
+
+plane_query! {
+    /// `children.exclude(created_by_id=user_id).update(parent=None)` in
+    /// `detach_sub_issues_not_created_by` (`plane/utils/issue_delete.py:17`):
+    /// a bare UPDATE, no `updated_at` / `updated_by`, and Django's `NOT`
+    /// comparison keeps NULL creators un-updated.
+    ///
+    /// Bind order: `$1` frontier issue ids, `$2` user id.
+    SUB_ISSUE_DETACH_OTHERS = "issues_write_sub_issue_detach_others",
+    "UPDATE issues SET parent_id = NULL \
+     WHERE deleted_at IS NULL AND parent_id = ANY($1::uuid[]) \
+       AND NOT (created_by_id = $2)",
+    []
+}
+
 /// Every catalogued statement of this module, in declaration order.
 pub static ALL_QUERIES: &[&Query] = &[
     &PROJECT_FOR_ISSUE_CREATE,
@@ -558,6 +605,9 @@ pub static ALL_QUERIES: &[&Query] = &[
     &VALID_ESTIMATE_POINT_IN_PROJECT,
     &FILTER_ASSIGNEES,
     &FILTER_LABELS,
+    &ISSUE_DELETE_ADMIN,
+    &SUB_ISSUE_CHILDREN,
+    &SUB_ISSUE_DETACH_OTHERS,
 ];
 
 #[cfg(test)]

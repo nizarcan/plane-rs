@@ -44,5 +44,24 @@ pub struct UpgradeStep {
     pub migrations: &'static [(&'static str, &'static str)],
 }
 
-/// Every step released so far, oldest first. Empty while the pin has not moved.
-pub const UPGRADE_STEPS: &[UpgradeStep] = &[];
+/// Every step released so far, oldest first.
+pub const UPGRADE_STEPS: &[UpgradeStep] = &[
+    UpgradeStep {
+        id: "0001",
+        from: "db:0125_reset_project_deploy_board_identity,license:0006_instance_is_current_version_deprecated",
+        to: "db:0126_remove_page_parent,license:0006_instance_is_current_version_deprecated",
+        sql: include_str!(
+            "../../../deploy/schema/upgrade_steps/0001_db_0126_remove_page_parent.sql"
+        ),
+        migrations: &[("db", "0126_remove_page_parent")],
+    },
+    UpgradeStep {
+        id: "0002",
+        from: "db:0126_remove_page_parent,license:0006_instance_is_current_version_deprecated",
+        to: "db:0127_clear_workspace_invitation_message,license:0006_instance_is_current_version_deprecated",
+        sql: include_str!(
+            "../../../deploy/schema/upgrade_steps/0002_db_0127_clear_workspace_invitation_message.sql"
+        ),
+        migrations: &[("db", "0127_clear_workspace_invitation_message")],
+    },
+];

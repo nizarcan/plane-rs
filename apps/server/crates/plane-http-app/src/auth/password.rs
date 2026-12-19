@@ -7,19 +7,20 @@
 //!
 //! | Route | Python |
 //! | --- | --- |
-//! | 379 | `views/app/password_management.py:45-96` |
-//! | 380 | `views/app/password_management.py:99-175` |
-//! | 381 | `views/space/password_management.py:45-108` |
-//! | 382 | `views/space/password_management.py:111-159` |
+//! | 379 | `views/app/password_management.py:49-103` |
+//! | 380 | `views/app/password_management.py:107-187` |
+//! | 381 | `views/space/password_management.py:51-117` |
+//! | 382 | `views/space/password_management.py:119-185` |
 //! | 383 | `views/common.py:48-98` |
 //! | 384 | `views/common.py:101-139` |
 //!
 //! The space reset view is **not** a thinner copy of the app one; three
 //! behaviours differ and are kept (`AUTH_FLOWS.md` §5):
 //!
-//! * the app view catches `(ValueError, User.DoesNotExist)` around the decode
-//!   and lookup, the space view catches only `DjangoUnicodeDecodeError`, so a
-//!   malformed `uidb64` or an unknown user is a 500 in space;
+//! * the app view answers `INVALID_PASSWORD_TOKEN` for a malformed or unknown
+//!   account, the space view `EXPIRED_PASSWORD_TOKEN` — both now catch
+//!   `ValueError`, `ValidationError` and `User.DoesNotExist` around the decode
+//!   and lookup;
 //! * the app view builds its URLs with `urljoin`, the space view with
 //!   `f"{base_host}/accounts/reset-password/?…"`, and `base_host(is_space=True)`
 //!   already ends in `/` — the double slash is real;
@@ -32,7 +33,7 @@ use plane_auth::auth_flow::adapter::AdapterError;
 use plane_auth::auth_flow::email::validate_email;
 use plane_auth::auth_flow::error::{AuthErrorCode, AuthFlowError};
 use plane_auth::auth_flow::instance;
-use plane_auth::auth_flow::password::is_password_strong_async;
+use plane_auth::auth_flow::password::{forgot_password_email_allowed, is_password_strong_async};
 use plane_auth::auth_flow::redirect::{urlencode, urljoin};
 use plane_auth::auth_flow::reset_token::{
     TokenUser, check_token, make_token, urlsafe_base64_decode, urlsafe_base64_encode,
@@ -91,7 +92,11 @@ fn flags(is_space: bool) -> LoginFlags {
 }
 
 fn json(error: &AuthFlowError) -> Result<ViewResponse, ViewError> {
-    support::json_object(400, &error.get_error_dict())
+    json_status(400, error)
+}
+
+fn json_status(status: u16, error: &AuthFlowError) -> Result<ViewResponse, ViewError> {
+    support::json_object(status, &error.get_error_dict())
 }
 
 fn adapter_error(error: AdapterError) -> Result<ViewResponse, ViewError> {
@@ -146,6 +151,15 @@ async fn forgot_password(ctx: &ViewCtx<'_>, is_space: bool) -> Result<ViewRespon
     let Some(user) = support::load_user_by_email(client, &email).await? else {
         return json(&AuthFlowError::new(AuthErrorCode::UserDoesNotExist));
     };
+
+    // Count the reset email for this recipient; refuse once the hourly cap is
+    // spent (`views/app/password_management.py:84-89`).
+    let cache = ctx.cache().ok_or_else(|| {
+        ViewError::Unknown("django.core.cache is not configured for this process".to_string())
+    })?;
+    if !forgot_password_email_allowed(&cache, user.email.as_deref().unwrap_or("None")).await? {
+        return json_status(429, &AuthFlowError::new(AuthErrorCode::RateLimitExceeded));
+    }
 
     let uidb64 = urlsafe_base64_encode(user.id.to_string().as_bytes());
     let id_string = user.id.to_string();
@@ -247,10 +261,9 @@ pub fn space_reset<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespons
 
 /// Why `smart_str(urlsafe_base64_decode(uidb64))` failed.
 enum DecodeError {
-    /// `ValueError` from `binascii` — caught by the app view, a 500 in space.
+    /// `ValueError` from `binascii`.
     Base64,
-    /// `DjangoUnicodeDecodeError` from `smart_str` — caught by both views and
-    /// mapped to `EXPIRED_PASSWORD_TOKEN`.
+    /// `DjangoUnicodeDecodeError` from `smart_str`.
     Unicode,
 }
 
@@ -267,59 +280,47 @@ fn decode_uid(uidb64: &str) -> Result<String, DecodeError> {
 /// The 500 branches Python leaves uncaught (see the module note).
 async fn reset_password(ctx: &ViewCtx<'_>, is_space: bool) -> Result<ViewResponse, ViewError> {
     let params = support::post_params(ctx)?;
+    let flags = flags(is_space);
+    // `@throttle_auth_redirect(is_app=True/is_space=True)` on the reset views
+    // (`app/password_management.py:107`, `space/password_management.py:119`).
+    if let Some(response) = support::throttle_redirect(ctx, params.get("next_path"), flags).await? {
+        return Ok(response);
+    }
     let uidb64 = ctx.kwarg("uidb64").unwrap_or_default();
     let token = ctx.kwarg("token").unwrap_or_default();
     let client = ctx.database().await?;
-    let flags = flags(is_space);
 
-    // The app view's inner `except (ValueError, User.DoesNotExist)` swallows
-    // **both** decode failures: `DjangoUnicodeDecodeError` subclasses
-    // `UnicodeDecodeError`, which subclasses `ValueError`, so the outer
-    // `except DjangoUnicodeDecodeError` never sees one and its
-    // `EXPIRED_PASSWORD_TOKEN` branch is dead there. The space view has no
-    // inner catch, so a non-UTF-8 value does reach its outer handler.
+    // Both views now catch `(ValueError, ValidationError, User.DoesNotExist)`
+    // around the decode and lookup: the app view answers
+    // `INVALID_PASSWORD_TOKEN`, the space view `EXPIRED_PASSWORD_TOKEN`.
     let id = match decode_uid(uidb64) {
         Ok(id) => id,
-        Err(DecodeError::Unicode) => {
-            if is_space {
-                return reset_error(
-                    ctx,
-                    is_space,
-                    &AuthFlowError::new(AuthErrorCode::ExpiredPasswordToken),
-                );
-            }
-            return reset_error(
-                ctx,
-                is_space,
-                &AuthFlowError::new(AuthErrorCode::InvalidPasswordToken),
-            );
-        }
-        Err(DecodeError::Base64) => {
-            if is_space {
-                return Err(ViewError::Unknown(
-                    "ValueError: Invalid base64-encoded string".to_string(),
-                ));
-            }
-            return reset_error(
-                ctx,
-                is_space,
-                &AuthFlowError::new(AuthErrorCode::InvalidPasswordToken),
-            );
+        Err(DecodeError::Unicode | DecodeError::Base64) => {
+            let code = if is_space {
+                AuthErrorCode::ExpiredPasswordToken
+            } else {
+                AuthErrorCode::InvalidPasswordToken
+            };
+            return reset_error(ctx, is_space, &AuthFlowError::new(code));
         }
     };
     // `User.objects.get(id=id)` with a non-UUID string raises `ValidationError`,
-    // which neither view catches.
-    let user_id = Uuid::parse_str(&id).map_err(|_| ViewError::Validation)?;
+    // which is caught to the same redirect as the decode failure.
+    let Ok(user_id) = Uuid::parse_str(&id) else {
+        let code = if is_space {
+            AuthErrorCode::ExpiredPasswordToken
+        } else {
+            AuthErrorCode::InvalidPasswordToken
+        };
+        return reset_error(ctx, is_space, &AuthFlowError::new(code));
+    };
     let Some(mut user) = support::load_user_by_id(client, user_id).await? else {
-        if is_space {
-            // `except DjangoUnicodeDecodeError` only: DoesNotExist is a 500.
-            return Err(ViewError::ObjectDoesNotExist);
-        }
-        return reset_error(
-            ctx,
-            is_space,
-            &AuthFlowError::new(AuthErrorCode::InvalidPasswordToken),
-        );
+        let code = if is_space {
+            AuthErrorCode::ExpiredPasswordToken
+        } else {
+            AuthErrorCode::InvalidPasswordToken
+        };
+        return reset_error(ctx, is_space, &AuthFlowError::new(code));
     };
 
     let id_string = user.id.to_string();
@@ -366,7 +367,26 @@ async fn reset_password(ctx: &ViewCtx<'_>, is_space: bool) -> Result<ViewRespons
         .await
         .map_err(|error| ViewError::Unknown(error.to_string()))?;
     user.is_password_autoset = false;
-    save_user(client, user).await?;
+    // Saved before ending access, so the old password cannot open a session
+    // that outlives it.
+    let mut user = save_user(client, user).await?;
+    // The reset link is only sent to the account's mailbox; if this is its
+    // first proof, end the access of whoever signed it up. Instance admins
+    // are exempt, as on sign-in. The account is marked verified only after
+    // the cleanup, so a failed cleanup runs again on the next proof
+    // (`password_management.py:165-178`).
+    if !user.is_email_verified {
+        if !plane_auth::account_claim::is_instance_admin(client, user.id).await? {
+            plane_auth::account_claim::end_unverified_access(client, user.id).await?;
+        }
+        user.is_email_verified = true;
+        let statement = plane_auth::queries::UPDATE_USER_EMAIL_VERIFIED
+            .prepare(client)
+            .await?;
+        client
+            .execute(&statement, &[&user.id, &user.is_email_verified])
+            .await?;
+    }
 
     if is_space {
         return support::redirect_url(support::base_host(ctx.settings, flags)?);

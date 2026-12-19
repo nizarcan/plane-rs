@@ -139,6 +139,24 @@ plane_query! {
 }
 
 plane_query! {
+    /// `WorkspaceFileAssetEndpoint.asset_delete` (`v2.py:381-391`):
+    /// `FileAsset.objects.filter(id=asset_id, workspace_id=workspace_id,
+    /// entity_type=entity_type).first()` then `is_deleted = True;
+    /// deleted_at = now; save(update_fields=["is_deleted","deleted_at"])`.
+    /// Scoping to the entity's workspace and type means a stale or tampered id
+    /// cannot delete another asset. The manager's `deleted_at IS NULL` is the
+    /// `.first()` predicate; only the two listed columns are written.
+    ///
+    /// Bind order: `$1` asset id, `$2` deleted_at, `$3` workspace id, `$4`
+    /// entity type.
+    FILE_ASSET_SOFT_DELETE_FOR_ENTITY = "assets_write_file_asset_soft_delete_for_entity",
+    "UPDATE file_assets SET is_deleted = TRUE, deleted_at = $2 \
+     WHERE id = $1 AND deleted_at IS NULL AND workspace_id = $3 \
+       AND entity_type = $4",
+    []
+}
+
+plane_query! {
     /// As [`FILE_ASSET_SOFT_DELETE`], for the user-avatar/cover helper's
     /// `filter(id=…, user_id=…)` scope (`v2.py:73-81`): a row that belongs to
     /// another user is left alone.
@@ -156,6 +174,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &FILE_ASSET_UPDATE,
     &FILE_ASSET_BY_PK,
     &FILE_ASSET_SOFT_DELETE,
+    &FILE_ASSET_SOFT_DELETE_FOR_ENTITY,
     &FILE_ASSET_SOFT_DELETE_FOR_USER,
 ];
 

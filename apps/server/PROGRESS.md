@@ -9,8 +9,9 @@ Phase 5: Write paths (started 2026-11-16). The Phase 4 exit check passed on 2026
 
 ## Upstream reference
 
-The port tracks `rust-rewrite`, based on upstream `preview` at `290383d7f9`
-(fix(web): keep the mobile sidebar toggle reachable on project pages, #10274).
+The port tracks upstream `preview` at `08190e956a` (`v1.5.2-106-g08190e956a`,
+2026-12-19, Django 5.2.20), pinned in `UPSTREAM.toml`; frontends and packages
+are verbatim from that commit.
 
 ## Done
 
@@ -2543,3 +2544,62 @@ Helm chart verified on the homelab k3s cluster as a separate, internal-only Argo
   limit; `dev/up.sh` starts it fresh); Colima back to 2 CPU / 2 GiB; `vmif` started; the owner's
   cc-cost containers came back on their own.
 
+
+## Upstream pin move to `08190e956a` (2026-12-19, complete)
+
+Moved `UPSTREAM.toml` from `290383d7f9` (`v1.5.0-rc2-1`, Django 5.2.17) to
+`08190e956a` (`v1.5.2-106-g08190e956a`, Django 5.2.20, 191 commits). The browser
+frontends (`apps/web`, `apps/space`, `apps/admin`, `apps/live`, `packages`) and
+`package.json`/`pnpm-lock.yaml` are verbatim from the new pin; `pnpm-workspace.yaml`
+carries the fork's existing `!apps/api` removal.
+
+- **Backend port** (all 135 changed `apps/api` files outside tests): auth/instances
+  (god-mode session marker, admin login hardening, 8-digit magic/email-change codes,
+  per-client/per-target budgets, forgot-password cap, OAuth enabled flags, verified-email
+  invite claims, next_path hardening, auth-only token logging with body truncation,
+  APP_VERSION-only instance version); assets/public board (draft/legacy asset ownership
+  and binding, restricted-guest visibility, legacy upload validation, per-user asset
+  throttles, public board scoping, vote list actor details, intake validation);
+  issues/cycles/modules/estimates/analytics (visibility, triage PATCH exclusion,
+  sub-issue detach, bulk date caps, comment HTML sanitization, activity skip rules,
+  numeric estimate validation, date-range caps, analytics scoping/inclusive windows,
+  Central American timezones); workspaces/projects/pages/users (invite serializers and
+  role caps, email hiding, guest project visibility, default intake creation, member
+  validation, page parent removal/lock/archive/sanitization, activity/dashboard
+  visibility); tasks/network (capped streaming fetches, webhook/link task limits,
+  notification guest filtering and receiver fixes, export visibility/assignees/private
+  uploads, recent-visit atomic insert, invitation message no longer stored); v1 API
+  (context-aware `UserLiteSerializer` email hiding, project/member/issue/cycle/module/
+  intake/estimate validation and scoping). `nh3 0.3.8` ≡ `ammonia 4.2.6` style
+  filtering, `NUM_PROXIES=1` default, derived CORS origins, `MINIO_ENDPOINT_SSL`
+  export protocol, SCAN cache invalidation, 400 invalid global cursor, and the
+  regenerated serializer/write tables are included.
+- **Schema**: added ordered migrator steps
+  `0001_db_0126_remove_page_parent` and
+  `0002_db_0127_clear_workspace_invitation_message` (hand-written backfill reviewed
+  against the RunPython body), regenerated `deploy/schema/baseline.sql` and
+  `django_migrations.txt` (169 rows), updated `BASELINE_ID` and `Page` model
+  (25 columns, no `parent_id`). `verify_migrator.py` now checks the ordered upgrade path
+  and current baseline markers; fresh vs Django dump/catalogues matched (11,706 lines,
+  1,475 columns, 736 indexes, 670 constraints, 13 sequences), and the upgrade from an
+  old `plane_tpl` matched the fresh schema.
+- **Artefacts**: models, serializers/write tables, routes/ROUTES.md, OpenAPI goldens,
+  storage/auth/timezone goldens, Caddy route snippet, `fix_tpl.json` fixture and the
+  schema fixture builder (page parent removed) regenerated against the target oracle.
+- **Verification run**: `cargo fmt --all --check`, `cargo clippy --workspace
+  --all-targets --all-features -- -D warnings`, `cargo test --workspace` (1,500 passed,
+  0 failed, 18 ignored), `plane-testkit` fmt/clippy/test (225 passed), `tools/boot/
+  compare_boot.py` (all boot/operator checks PASS), `tools/schema/verify_migrator.py`
+  PASS, `tools/openapi/check.py --check`, `tools/inventory/serializers.py --check`,
+  `models.py --check`, `attachment_mime_types.py --check`, `lxml_html_tables.py --check`,
+  `email_message_corpus.py --check`, `email_template_corpus.py --check`,
+  `gen_instance_config.py --check`, `static_files.py --check`, `env_vars.py --check-md`,
+  `gen_caddy.py --check` + proxy generator pytest, `ssrf_corpus.py --check`,
+  `ip_network_corpus.py --check`, `storage` golden tests (281 cases). Local generator
+  checks that pin CPython 3.12.13 (`datetime`, `bs4`, `csv`, `component`, `strip_tags`,
+  `estimate-list`, `description`) report only the host's Python 3.12.11 differences and
+  were left at their committed 3.12.13 baselines.
+- **Not run in this environment**: `pnpm install && pnpm check` for the frontends (not
+  installed here), the full differential scenario sweep, contract suite, and cutover
+  exit check; the `magic_interop` fixture still encodes the old 6-digit/single-IP
+  assumptions. Stop the dev stack with `apps/server/dev/down.sh` (volumes preserved).

@@ -64,7 +64,7 @@ pub mod pyurl;
 pub mod ssrf;
 pub mod tls;
 
-pub use client::{HttpEngine, OutboundRequest, PinnedResponse};
+pub use client::{HttpEngine, OutboundRequest, PinnedResponse, PinnedStreamResponse};
 pub use dns::{DnsError, Resolver, SharedResolver, StubResolver, SystemResolver};
 pub use error::FetchError;
 pub use headers::HeaderList;

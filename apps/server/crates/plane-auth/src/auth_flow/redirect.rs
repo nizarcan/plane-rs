@@ -5,12 +5,9 @@
 //! `plane/utils/path_validator.py` and Django's
 //! `url_has_allowed_host_and_scheme`, for every `/auth/` redirect.
 //!
-//! Three quirks are load-bearing and pinned by
+//! Two quirks are load-bearing and pinned by
 //! `tests/golden/redirect.json`, recorded from the real functions:
 //!
-//! * the validated path is interpolated **unencoded**
-//!   (`path_validator.py:182`): `next_path=/a&error_code=1` forges a second
-//!   query parameter on an allowed host;
 //! * an empty allow-list rejects every URL with a netloc
 //!   (`django/utils/http.py:303`), so a deployment with no base URLs redirects
 //!   to the bare base and drops the error parameters;
@@ -18,6 +15,11 @@
 //!   46`), and `validate_next_path` drops them for lack of a leading `/`
 //!   (`path_validator.py:132-133`), so "redirect to the last workspace" never
 //!   works: users land on the app root.
+//!
+//! `validate_next_path` checks the fully percent-decoded form as well
+//! (`path_validator.py:152-163`) and `get_safe_redirect_url` urlencodes the
+//! `next_path` parameter (`path_validator.py:193`), so a path cannot forge a
+//! second query parameter.
 //!
 //! The URL parser is `plane-net`'s port of CPython 3.12's `urlsplit` /
 //! `urlparse` / `urljoin`, including the bracketed-host and NFKC netloc checks
@@ -102,10 +104,14 @@ pub fn contains_suspicious_patterns(path: &str) -> bool {
     PATTERNS.iter().any(|pattern| lower.contains(pattern)) || lower.contains("onclick=")
 }
 
-/// `validate_next_path(next_path)` (`path_validator.py:105-154`).
+/// `validate_next_path(next_path)` (`path_validator.py:105-172`).
 ///
-/// `None` is Python's `None`, `""` its empty string; both return `""`. The
-/// returned string is *unencoded* (see the module note).
+/// `None` is Python's `None`, `""` its empty string; both return `""`.
+///
+/// Whoever reads the returned path back percent-decodes it, so the fully
+/// decoded form must pass the same checks unchanged: up to three rounds of
+/// `unquote` are applied, a value still changing after that is rejected, and a
+/// changed value is re-validated recursively (`path_validator.py:155-163`).
 ///
 /// # Errors
 ///
@@ -143,6 +149,23 @@ pub fn validate_next_path(next_path: Option<&str>) -> Result<String, PyValueErro
     }
     if contains_suspicious_patterns(&path) {
         return Ok(String::new());
+    }
+    // Whoever reads this value back percent-decodes it, so its fully decoded
+    // form has to pass the same checks unchanged. Three rounds cover any
+    // legitimate nesting; a value still changing after that is rejected
+    // (`path_validator.py:155-163`).
+    let mut decoded = path.clone();
+    for _ in 0..3 {
+        decoded = pyurl::unquote(&decoded);
+    }
+    if pyurl::unquote(&decoded) != decoded {
+        return Ok(String::new());
+    }
+    if decoded != path {
+        let validated = validate_next_path(Some(&decoded))?;
+        if validated != decoded {
+            return Ok(String::new());
+        }
     }
     Ok(path)
 }
@@ -319,12 +342,11 @@ fn quote_plus_into(value: &str, out: &mut String) {
 }
 
 /// `get_safe_redirect_url(base_url, next_path, params)`
-/// (`path_validator.py:157-201`).
+/// (`path_validator.py:175-216`).
 ///
-/// The `next_path=` value is **not** urlencoded (`:182`). When the assembled
-/// URL fails the host check the fallback is `base_url + "?" + encoded_params`,
-/// i.e. the next path is dropped but the error parameters survive
-/// (`:199-201`).
+/// The `next_path=` value is urlencoded (`:193`). When the assembled URL fails
+/// the host check the fallback is `base_url + "?" + encoded_params`, i.e. the
+/// next path is dropped but the error parameters survive (`:214-216`).
 ///
 /// # Errors
 ///
@@ -340,7 +362,10 @@ pub fn get_safe_redirect_url(
     let mut query_parts: Vec<String> = Vec::new();
     let mut encoded_params = String::new();
     if !validated_path.is_empty() {
-        query_parts.push(format!("next_path={validated_path}"));
+        query_parts.push(urlencode(&[(
+            "next_path".to_string(),
+            validated_path.clone(),
+        )]));
     }
     if !params.is_empty() {
         encoded_params = urlencode(params);
@@ -475,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn the_unencoded_next_path_forges_parameters() {
+    fn the_next_path_is_urlencoded_and_cannot_forge_parameters() {
         let hosts = host_list(&["localhost:3000"]);
         let url = get_safe_redirect_url(
             "http://localhost:3000",
@@ -489,8 +514,26 @@ mod tests {
         .expect("redirect");
         assert_eq!(
             url,
-            "http://localhost:3000/?next_path=/my-workspace&error_code=9999&error_code=5005&error_message=INVALID_EMAIL"
+            "http://localhost:3000/?next_path=%2Fmy-workspace%26error_code%3D9999&error_code=5005&error_message=INVALID_EMAIL"
         );
+    }
+
+    #[test]
+    fn encoded_next_paths_must_stay_valid_when_decoded() {
+        let valid = |value: &str| validate_next_path(Some(value)).expect("no parse error");
+        // A benign encoded path survives; `get_safe_redirect_url` encodes it
+        // back when rebuilding the redirect.
+        assert_eq!(valid("/my%20workspace"), "/my%20workspace");
+        // Decoded traversal / authority-relative / suspicious forms are dropped.
+        assert_eq!(valid("/%2e%2e/secret"), "");
+        assert_eq!(valid("/%252e%252e/secret"), "");
+        assert_eq!(valid("/%2f%2fevil.com"), "");
+        assert_eq!(valid("/%252f%252fevil.com"), "");
+        // More than three nested encodings still changing are rejected.
+        assert_eq!(valid("/%2525252e%2525252e/x"), "");
+        // `urlparse` sees only the path of an absolute URL; the decode check
+        // applies to the remaining path.
+        assert_eq!(valid("http://localhost/ok"), "/ok");
     }
 
     #[test]

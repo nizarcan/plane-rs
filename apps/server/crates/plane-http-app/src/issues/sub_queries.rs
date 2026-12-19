@@ -563,6 +563,7 @@ plane_query! {
      WHERE i.deleted_at IS NULL AND (s.\"group\" IS NULL OR s.\"group\" <> 'triage') \
        AND i.archived_at IS NULL AND pj.archived_at IS NULL AND i.is_draft = false \
        AND w.slug = $1 AND i.id = ANY($2::uuid[]) \
+       AND EXISTS (SELECT 1 FROM issues vi WHERE vi.id = i.id AND vi.deleted_at IS NULL AND (EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role > 5) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND vp.guest_view_all_features) OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id WHERE pm.project_id = vi.project_id AND pm.member_id = $3 AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 AND NOT vp.guest_view_all_features AND vi.created_by_id = $3))) \
      GROUP BY i.id",
     [
         ("id", Uuid),

@@ -195,6 +195,27 @@ impl Scenario {
         self
     }
 
+    fn request_with_asset_as_user(
+        mut self,
+        class: ThrottleClass,
+        now: f64,
+        remote: &'static str,
+        user_pk: Uuid,
+        asset_id: Option<&'static str>,
+    ) -> Self {
+        self.steps.push(Step::Request(RequestStep {
+            classes: vec![class.dotted()],
+            now,
+            remote: Some(remote),
+            xff: None,
+            authenticated: true,
+            user_pk: Some(user_pk.to_string()),
+            api_key: None,
+            asset_id,
+        }));
+        self
+    }
+
     fn request_with_classes(
         mut self,
         classes: &[ThrottleClass],
@@ -521,6 +542,7 @@ async fn rust_trace(
                     user: &user,
                     headers: &headers,
                     remote_addr: request.remote,
+                    method: http::Method::GET,
                     asset_id: request.asset_id,
                     scope_override: None,
                 };
@@ -683,6 +705,7 @@ async fn run_interop(name: &str, scenario: Scenario) {
         num_proxies: scenario.num_proxies,
         anon_rate: "30/minute",
         asset_rate: "5/minute",
+        asset_user_rate: "60/minute",
         email_verification_rate: "3/hour",
     };
     handoff.extend(rust_trace(&redis, &settings, &scenario, first_split, second_split).await);
@@ -898,18 +921,47 @@ async fn api_key_throttle_matches_django() {
     run_interop("api-key", scenario).await;
 }
 
-/// `AssetRateThrottle`: 5/minute per asset id.
+/// `AssetRateThrottle`: 5/minute per authenticated user and asset id.
 #[tokio::test]
 async fn asset_throttle_matches_django() {
+    let user = Uuid::parse_str("8f1c0d3e-4b5a-6978-8796-a5b4c3d2e1f0").unwrap();
+    let other = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
     let mut scenario = Scenario::new(None);
     for index in 0..5 {
-        scenario =
-            scenario.request_with_asset(ThrottleClass::Asset, NOW + index as f64, IP, Some("a1b2"));
+        scenario = scenario.request_with_asset_as_user(
+            ThrottleClass::Asset,
+            NOW + index as f64,
+            IP,
+            user,
+            Some("a1b2"),
+        );
     }
-    scenario = scenario.request_with_asset(ThrottleClass::Asset, NOW + 5.0, IP, Some("a1b2"));
-    // Another asset id, and a request with no asset id (not throttled).
-    scenario = scenario.request_with_asset(ThrottleClass::Asset, NOW + 6.0, IP, Some("c3d4"));
-    scenario = scenario.request_with_asset(ThrottleClass::Asset, NOW + 7.0, IP, None);
+    scenario = scenario.request_with_asset_as_user(
+        ThrottleClass::Asset,
+        NOW + 5.0,
+        IP,
+        user,
+        Some("a1b2"),
+    );
+    // Another asset id for the same user, another user on the same asset id,
+    // an anonymous caller and a request with no asset id (all not throttled
+    // unless they hit a fresh bucket).
+    scenario = scenario.request_with_asset_as_user(
+        ThrottleClass::Asset,
+        NOW + 6.0,
+        IP,
+        user,
+        Some("c3d4"),
+    );
+    scenario = scenario.request_with_asset_as_user(
+        ThrottleClass::Asset,
+        NOW + 7.0,
+        IP,
+        other,
+        Some("a1b2"),
+    );
+    scenario = scenario.request_with_asset(ThrottleClass::Asset, NOW + 8.0, IP, Some("a1b2"));
+    scenario = scenario.request_with_asset_as_user(ThrottleClass::Asset, NOW + 9.0, IP, user, None);
     run_interop("asset", scenario).await;
 }
 

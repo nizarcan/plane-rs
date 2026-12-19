@@ -5,7 +5,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "state": "0123456789abcdef0123456789abcdef",
       "result": {
@@ -17,7 +18,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "",
-        "GOOGLE_CLIENT_SECRET": "s"
+        "GOOGLE_CLIENT_SECRET": "s",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "state": "s",
       "result": {
@@ -33,7 +35,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "state": "0123456789abcdef0123456789abcdef",
       "result": {
@@ -46,6 +49,7 @@
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
         "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
         "GITHUB_ORGANIZATION_ID": "acme"
       },
       "state": "0123456789abcdef0123456789abcdef",
@@ -59,7 +63,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "state": "0123456789abcdef0123456789abcdef",
       "result": {
@@ -72,7 +77,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": ""
+        "GITLAB_HOST": "",
+        "IS_GITLAB_ENABLED": "1"
       },
       "state": "s",
       "result": {
@@ -89,7 +95,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400/"
+        "GITEA_HOST": "http://127.0.0.1:18400/",
+        "IS_GITEA_ENABLED": "1"
       },
       "state": "0123456789abcdef0123456789abcdef",
       "result": {
@@ -102,7 +109,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "gitea.example.test"
+        "GITEA_HOST": "gitea.example.test",
+        "IS_GITEA_ENABLED": "1"
       },
       "state": "s",
       "result": {
@@ -118,7 +126,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "response": "token-ok",
       "status": 200,
@@ -169,7 +178,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "response": "token-minimal",
       "status": 200,
@@ -216,7 +226,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "response": "token-zero-expiry",
       "status": 200,
@@ -264,7 +275,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "response": "token-string-expiry",
       "status": 200,
@@ -282,7 +294,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "response": "token-ok",
       "status": 200,
@@ -332,7 +345,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "response": "token-gitlab",
       "status": 200,
@@ -385,7 +399,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "response": "token-gitlab-no-created",
       "status": 200,
@@ -404,7 +419,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "response": "token-gitea",
       "status": 200,
@@ -444,7 +460,7 @@
         },
         "access_token": "gitea-access",
         "refresh_token": null,
-        "access_token_expired_at": "2026-11-17T18:00:55.594750+00:00",
+        "access_token_expired_at": "2026-12-19T16:54:00.207625+00:00",
         "refresh_token_expired_at": null,
         "id_token": ""
       }
@@ -455,7 +471,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "response": "token-error",
       "status": 401,
@@ -477,7 +494,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "response": "token-not-json",
       "status": 200,
@@ -496,7 +514,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "userinfo": {
         "id": 1001,
@@ -526,7 +545,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "userinfo": {
         "id": 1001,
@@ -551,7 +571,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "userinfo": {
         "id": 1001,
@@ -576,7 +597,8 @@
       "provider": "google",
       "config": {
         "GOOGLE_CLIENT_ID": "google-client",
-        "GOOGLE_CLIENT_SECRET": "google-secret"
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1"
       },
       "userinfo": {
         "id": 1001,
@@ -602,7 +624,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "userinfo": {
         "id": 2001,
@@ -633,7 +656,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "userinfo": {
         "id": 2001,
@@ -658,7 +682,8 @@
       "config": {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
-        "GITLAB_HOST": "http://127.0.0.1:18400"
+        "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1"
       },
       "userinfo": {
         "id": 2001,
@@ -682,7 +707,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -728,7 +754,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -763,7 +790,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -798,7 +826,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -827,7 +856,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -858,7 +888,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -888,7 +919,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -915,7 +947,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -946,7 +979,8 @@
       "provider": "github",
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
-        "GITHUB_CLIENT_SECRET": "github-secret"
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1"
       },
       "userinfo": {
         "id": 3001,
@@ -976,6 +1010,7 @@
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
         "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
         "GITHUB_ORGANIZATION_ID": "acme"
       },
       "userinfo": {
@@ -1019,6 +1054,7 @@
       "config": {
         "GITHUB_CLIENT_ID": "github-client",
         "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
         "GITHUB_ORGANIZATION_ID": "acme"
       },
       "userinfo": {
@@ -1068,7 +1104,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1116,7 +1153,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1159,7 +1197,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1196,7 +1235,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1227,7 +1267,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1256,7 +1297,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1283,7 +1325,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1319,7 +1362,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1352,7 +1396,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4001,
@@ -1383,7 +1428,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4002,
@@ -1425,7 +1471,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "id": 4003,
@@ -1465,7 +1512,8 @@
       "config": {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
-        "GITEA_HOST": "http://127.0.0.1:18400"
+        "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1"
       },
       "userinfo": {
         "login": "",

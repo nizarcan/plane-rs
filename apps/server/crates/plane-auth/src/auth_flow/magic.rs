@@ -15,33 +15,40 @@
 //! | Key | Value | TTL |
 //! | --- | --- | --- |
 //! | `magic_<email>` | `{"current_attempt": 0, "email": "<email>", "token": "<code>"}` | `SET … EX 600` |
-//! | `magic_<email>:issued` | the issued-code counter | `EXPIRE 600` on the first `INCR` only |
-//! | `magic_<email>:verify_attempts` | the wrong-code counter | clamped to the token's remaining TTL |
+//! | `magic_<email>:issued` | the email-wide issued-code counter | `EXPIRE 600` on the first `INCR` only |
+//! | `magic_<email>:issued:<ip>` | the per-client issued-code counter | `EXPIRE 600` on the first `INCR` only |
+//! | `magic_<email>:verify_attempts` | the token-wide wrong-code counter | clamped to the token's remaining TTL |
+//! | `magic_<email>:verify_ips` | hash of per-client wrong-code counters | refreshed to the token's remaining TTL on each attempt |
 //!
-//! The two counters go through one Lua script
-//! ([`plane_cache::lua::INCR_EXPIRE_ON_FIRST`]) so concurrent requests cannot
-//! exceed a cap between a read and a write (`magic_code.py:36-46`).
+//! The counters go through the same Lua script ([`plane_cache::lua::INCR_EXPIRE_ON_FIRST`])
+//! so concurrent requests cannot exceed a cap between a read and a write
+//! (`magic_code.py:39-48`).
 //!
 //! # Behaviour that looks wrong and is ported as-is
 //!
 //! * The `SMTP_NOT_CONFIGURED` / `MAGIC_LINK_LOGIN_DISABLED` errors carry
 //!   `{"email": self.key}` — which is `magic_<email>` on the verify path,
-//!   because `views/app/magic.py:126` constructs the provider with
-//!   `key=f"magic_{email}"` (`magic_code.py:71,78`).
-//! * `set_user_data` counts the attempt **before** comparing, and reads the
-//!   token **after** counting, so a token deleted in between is reported as
-//!   expired rather than compared (`magic_code.py:138-155`).
-//! * The fifth wrong code is `…_ATTEMPT_EXHAUSTED`, not `INVALID_MAGIC_CODE`:
-//!   `exhausted` is recomputed after a failed compare (`:173`). It also
-//!   deletes the token and the verify counter but **not** the issued counter,
-//!   so regeneration stays capped (`:175-179`).
+//!   because `views/app/magic.py:102` constructs the provider with
+//!   `key=f"magic_{email}"` (`magic_code.py:68,76`).
+//! * The per-client budget is spent first; a client refused by its own cap
+//!   never increments the email-wide code counter or the token-wide verification
+//!   counter, so it cannot lock the address out for everyone else
+//!   (`magic_code.py:105-127,170-196`).
+//! * The fifth wrong code from one client is `…_ATTEMPT_EXHAUSTED` without
+//!   deleting the token; the token is invalidated only when the token-wide
+//!   counter reaches `MAX_VERIFY_ATTEMPTS_TOTAL` (25)
+//!   (`magic_code.py:182-210`). The verify counters are deleted with the token;
+//!   the issued counters stay, so regeneration stays capped.
 //! * The verify counter's TTL is clamped to `>= 1`: `EXPIRE key 0` deletes the
-//!   key immediately, which would reset the count (`:146-149`).
-//! * A successful verify deletes all three keys in one `DEL`
-//!   (`:171`), so a later generate starts from a fresh issue window.
+//!   key immediately, which would reset the count (`magic_code.py:163-168`).
+//! * A successful verify deletes the token, both verify counters and the
+//!   email-wide issued counter (`:202`), so a later generate starts from a
+//!   fresh issue window — the per-client issued key is deliberately left
+//!   behind (its own window still runs).
 
 use deadpool_postgres::Client;
-use plane_cache::Redis;
+use plane_cache::{EvalArg, Redis};
+use plane_core::context::RequestContext;
 use plane_serde::Dialect;
 use serde::Serialize;
 use serde_json::Value;
@@ -49,17 +56,31 @@ use serde_json::Value;
 use crate::auth_flow::adapter::{AdapterError, AuthProvider, python_str};
 use crate::auth_flow::error::{AuthErrorCode, AuthFlowError};
 
-/// `MAX_VERIFY_ATTEMPTS` (`magic_code.py:28`): wrong codes compared against
-/// one token before it is invalidated.
+/// `MAX_VERIFY_ATTEMPTS` (`magic_code.py:25`): wrong codes compared against
+/// one token from one client IP.
 pub const MAX_VERIFY_ATTEMPTS: i64 = 5;
-/// `MAX_CODES_PER_WINDOW` (`magic_code.py:33`): the first code plus three
-/// regenerations.
+/// `MAX_VERIFY_ATTEMPTS_TOTAL` (`magic_code.py:29`): wrong codes compared
+/// against one token across all clients before it is invalidated.
+pub const MAX_VERIFY_ATTEMPTS_TOTAL: i64 = 25;
+/// `MAX_CODES_PER_WINDOW` (`magic_code.py:37`): codes issued per email and
+/// client IP per window — the first code plus three regenerations.
 pub const MAX_CODES_PER_WINDOW: i64 = 4;
-/// `ISSUE_WINDOW_SECONDS` (`magic_code.py:34`): the window starts at the first
+/// `MAX_CODES_PER_WINDOW_TOTAL` (`magic_code.py:38`): codes issued per email
+/// across all clients per window.
+pub const MAX_CODES_PER_WINDOW_TOTAL: i64 = 12;
+/// `ISSUE_WINDOW_SECONDS` (`magic_code.py:39`): the window starts at the first
 /// code and is not extended by later requests.
 pub const ISSUE_WINDOW_SECONDS: i64 = 600;
-/// The token record's TTL (`magic_code.py:117`).
+/// The token record's TTL (`magic_code.py:148`).
 pub const TOKEN_TTL_SECONDS: i64 = 600;
+
+/// Lua equivalent of `ri.hincrby(ips_key, ip, 1)` followed by
+/// `ri.expire(ips_key, ttl)` (`magic_code.py:182-183`).
+const HASH_INCR_EXPIRE: &str = concat!(
+    "local count = redis.call(\"HINCRBY\", KEYS[1], ARGV[1], 1) ",
+    "redis.call(\"EXPIRE\", KEYS[1], tonumber(ARGV[2])) ",
+    "return count",
+);
 
 /// The two instance-configuration values the provider reads in `__init__`
 /// (`magic_code.py:57-79`), resolved by the caller (`AUTH_FLOWS.md` §2i).
@@ -94,16 +115,44 @@ pub fn magic_key(email: &str) -> String {
     format!("magic_{email}")
 }
 
-/// `MagicCodeProvider._issued_key` (`magic_code.py:52-54`).
+/// `MagicCodeProvider._issued_key` (`magic_code.py:66-68`).
 #[must_use]
 pub fn issued_key(token_key: &str) -> String {
     format!("{token_key}:issued")
 }
 
-/// `MagicCodeProvider._verify_attempts_key` (`magic_code.py:48-50`).
+/// `MagicCodeProvider._issued_ip_key` (`magic_code.py:73-74`).
+#[must_use]
+pub fn issued_ip_key(token_key: &str, client_ip: &str) -> String {
+    format!("{token_key}:issued:{client_ip}")
+}
+
+/// `MagicCodeProvider._verify_attempts_key` (`magic_code.py:61-63`).
 #[must_use]
 pub fn verify_attempts_key(token_key: &str) -> String {
     format!("{token_key}:verify_attempts")
+}
+
+/// `MagicCodeProvider._verify_ips_key` (`magic_code.py:65-66`).
+#[must_use]
+pub fn verify_ips_key(token_key: &str) -> String {
+    format!("{token_key}:verify_ips")
+}
+
+/// `AuthenticationThrottle().get_ident(request)` (`rate_limit.py:30-34`,
+/// DRF `BaseThrottle.get_ident`): the client IP used as the per-client Redis
+/// dimension (`magic_code.py:70-71`).
+#[must_use]
+pub fn client_ident(ctx: &RequestContext) -> String {
+    let remote = ctx.remote_addr();
+    plane_core::context::throttle_ident(
+        ctx.header("x-forwarded-for"),
+        remote.as_deref(),
+        ctx.num_proxies,
+    )
+    // `%s` formatting of Python's `None` (and the throttle key's own
+    // `ident_for`).
+    .unwrap_or_else(|| "None".to_string())
 }
 
 /// `initiate()`'s return value: `(key, token)`.
@@ -114,7 +163,7 @@ pub fn verify_attempts_key(token_key: &str) -> String {
 pub struct IssuedCode {
     /// `magic_<email>`.
     pub key: String,
-    /// The six-digit code, as decimal text (`str(int)`).
+    /// The eight-digit code, as decimal text (`str(int)`).
     pub token: String,
 }
 
@@ -149,11 +198,12 @@ fn randbelow(bound: u64) -> u64 {
     }
 }
 
-/// `str(secrets.randbelow(900000) + 100000)` (`magic_code.py:87`): six digits,
-/// no leading-zero bias because the range is `100000..=999999`.
+/// `str(secrets.randbelow(90000000) + 10000000)` (`magic_code.py:105`):
+/// eight digits, no leading-zero bias because the range is
+/// `10000000..=99999999`.
 #[must_use]
 pub fn generate_code() -> String {
-    (randbelow(900_000) + 100_000).to_string()
+    (randbelow(90_000_000) + 10_000_000).to_string()
 }
 
 /// The `json.dumps` record written to `magic_<email>`
@@ -176,6 +226,9 @@ pub struct MagicCodeProvider {
     /// `self.user_data`; `None` until `set_user_data` runs, exactly like
     /// Python's `None`.
     user_data: Option<Value>,
+    /// `self._client_ip()`: computed from the request at construction in
+    /// Python.
+    client_ip: String,
 }
 
 impl MagicCodeProvider {
@@ -209,7 +262,16 @@ impl MagicCodeProvider {
             key,
             code,
             user_data: None,
+            client_ip: "None".to_string(),
         })
+    }
+
+    /// The per-client Redis dimension, from [`client_ident`]. The view passes
+    /// the request's ident so keys and counters match Django's.
+    #[must_use]
+    pub fn with_client_ip(mut self, client_ip: impl Into<String>) -> Self {
+        self.client_ip = client_ip.into();
+        self
     }
 
     /// `self.key`.
@@ -218,11 +280,14 @@ impl MagicCodeProvider {
         &self.key
     }
 
-    /// `initiate()` (`magic_code.py:85-121`).
+    /// `initiate()` (`magic_code.py:102-153`).
     ///
-    /// The issued counter is incremented **before** the existence lookup, so a
-    /// rejected request still consumes one of the four codes and a database
-    /// failure leaves the counter incremented.
+    /// The per-client counter is incremented first; only when it is within
+    /// [`MAX_CODES_PER_WINDOW`] does the email-wide counter move, and a
+    /// refusal consumes neither the email-wide budget nor — past the per-client
+    /// cap — a fresh token. The counters are incremented **before** the
+    /// existence lookup, so a rejected request still consumes budget and a
+    /// database failure leaves the counters incremented.
     ///
     /// # Errors
     ///
@@ -236,12 +301,20 @@ impl MagicCodeProvider {
         let token = generate_code();
         let key = magic_key(&self.key);
 
-        let issued = redis
-            .incr_expire_on_first(&issued_key(&key), ISSUE_WINDOW_SECONDS)
+        // `issued_by_ip = ri.eval(..., self._issued_ip_key(key), ...)`.
+        let issued_by_ip = redis
+            .incr_expire_on_first(&issued_ip_key(&key, &self.client_ip), ISSUE_WINDOW_SECONDS)
             .await?;
-        if issued > MAX_CODES_PER_WINDOW {
+        let issued = if issued_by_ip <= MAX_CODES_PER_WINDOW {
+            redis
+                .incr_expire_on_first(&issued_key(&key), ISSUE_WINDOW_SECONDS)
+                .await?
+        } else {
+            0
+        };
+        if issued > MAX_CODES_PER_WINDOW_TOTAL || issued_by_ip > MAX_CODES_PER_WINDOW {
             // `email = str(self.key)` — the raw key, *not* the
-            // `replace("magic_", …)` form `set_user_data` uses (`:102`).
+            // `replace("magic_", …)` form `set_user_data` uses (`:166`).
             return Err(self
                 .sign_variant_error(client, &self.key, "EMAIL_CODE_ATTEMPT_EXHAUSTED")
                 .await?
@@ -258,13 +331,15 @@ impl MagicCodeProvider {
         let value =
             plane_serde::to_vec(Dialect::Django, &record).map_err(AdapterError::internal)?;
         redis.set_bytes_ex(&key, &value, TOKEN_TTL_SECONDS).await?;
-        // "Reset the verify-attempt counter so each newly issued token starts
-        // with a fresh budget" (`magic_code.py:118-120`).
-        redis.del(&verify_attempts_key(&key)).await?;
+        // "Reset the verify-attempt counters so each newly issued token starts
+        // with a fresh budget" (`magic_code.py:150-151`).
+        redis
+            .del_many(&[verify_attempts_key(&key), verify_ips_key(&key)])
+            .await?;
         Ok(IssuedCode { key, token })
     }
 
-    /// `set_user_data()` (`magic_code.py:134-184`): the verify path.
+    /// `set_user_data()` (`magic_code.py:160-216`): the verify path.
     ///
     /// # Errors
     ///
@@ -276,9 +351,10 @@ impl MagicCodeProvider {
         client: &Client,
         redis: &Redis,
     ) -> Result<(), AdapterError> {
-        // `email = str(self.key).replace("magic_", "", 1)` (`:136`).
+        // `email = str(self.key).replace("magic_", "", 1)` (`:165`).
         let email = self.email_for_variant();
         let attempts_key = verify_attempts_key(&self.key);
+        let ips_key = verify_ips_key(&self.key);
         if !redis.exists(&self.key).await? {
             return Err(self
                 .sign_variant_error(client, &email, "EXPIRED_MAGIC_CODE")
@@ -290,12 +366,28 @@ impl MagicCodeProvider {
         // codes are compared against a token, including concurrent ones."
         let remaining_ttl = redis.ttl_seconds(&self.key).await?;
         let remaining_ttl = if remaining_ttl <= 0 { 1 } else { remaining_ttl };
+        // Per-client count first: a client that spends its own budget is
+        // refused without touching the token-wide count, so it cannot
+        // invalidate the code for everyone else (`magic_code.py:177-186`).
+        let ip_attempts: i64 = redis
+            .eval(
+                HASH_INCR_EXPIRE,
+                &[&ips_key],
+                &[EvalArg::Str(&self.client_ip), EvalArg::Int(remaining_ttl)],
+            )
+            .await?;
+        if ip_attempts > MAX_VERIFY_ATTEMPTS {
+            return Err(self
+                .sign_variant_error(client, &email, "EMAIL_CODE_ATTEMPT_EXHAUSTED")
+                .await?
+                .into());
+        }
         let verify_attempts = redis
             .incr_expire_on_first(&attempts_key, remaining_ttl)
             .await?;
 
         let raw = redis.get_bytes(&self.key).await?;
-        let mut exhausted = verify_attempts > MAX_VERIFY_ATTEMPTS;
+        let mut exhausted = verify_attempts > MAX_VERIFY_ATTEMPTS_TOTAL;
         if let Some(raw) = &raw
             && !exhausted
         {
@@ -312,18 +404,33 @@ impl MagicCodeProvider {
                 let record_email = data.get("email").cloned().unwrap_or(Value::Null);
                 self.user_data = Some(magic_user_data(record_email));
                 // "Delete the token and its counters from redis on success."
+                // The per-client issued key is not in this DEL
+                // (`magic_code.py:202`).
                 redis
-                    .del_many(&[self.key.clone(), attempts_key, issued_key(&self.key)])
+                    .del_many(&[
+                        self.key.clone(),
+                        attempts_key.clone(),
+                        ips_key.clone(),
+                        issued_key(&self.key),
+                    ])
                     .await?;
                 return Ok(());
             }
-            exhausted = verify_attempts == MAX_VERIFY_ATTEMPTS;
+            if ip_attempts == MAX_VERIFY_ATTEMPTS {
+                return Err(self
+                    .sign_variant_error(client, &email, "EMAIL_CODE_ATTEMPT_EXHAUSTED")
+                    .await?
+                    .into());
+            }
+            exhausted = verify_attempts == MAX_VERIFY_ATTEMPTS_TOTAL;
         }
 
         if exhausted {
-            // "Invalidate the token and its verify counter in one DEL … the
+            // "Invalidate the token and its verify counters in one DEL … the
             // separate issued-code counter … is left in place."
-            redis.del_many(&[self.key.clone(), attempts_key]).await?;
+            redis
+                .del_many(&[self.key.clone(), attempts_key, ips_key])
+                .await?;
             return Err(self
                 .sign_variant_error(client, &email, "EMAIL_CODE_ATTEMPT_EXHAUSTED")
                 .await?
@@ -416,9 +523,14 @@ mod tests {
         assert_eq!(magic_key("a@b.com"), "magic_a@b.com");
         assert_eq!(issued_key("magic_a@b.com"), "magic_a@b.com:issued");
         assert_eq!(
+            issued_ip_key("magic_a@b.com", "203.0.113.7"),
+            "magic_a@b.com:issued:203.0.113.7"
+        );
+        assert_eq!(
             verify_attempts_key("magic_a@b.com"),
             "magic_a@b.com:verify_attempts"
         );
+        assert_eq!(verify_ips_key("magic_a@b.com"), "magic_a@b.com:verify_ips");
     }
 
     #[test]
@@ -447,13 +559,39 @@ mod tests {
     }
 
     #[test]
-    fn codes_are_six_digits() {
+    fn codes_are_eight_digits() {
         for _ in 0..200 {
             let code = generate_code();
-            assert_eq!(code.len(), 6, "{code}");
+            assert_eq!(code.len(), 8, "{code}");
             let value: u32 = code.parse().expect("digits");
-            assert!((100_000..=999_999).contains(&value), "{code}");
+            assert!((10_000_000..=99_999_999).contains(&value), "{code}");
         }
+    }
+
+    #[test]
+    fn client_ident_matches_the_throttle_ident() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HeaderName::from_static("x-forwarded-for"),
+            http::HeaderValue::from_static("1.1.1.1, 203.0.113.7"),
+        );
+        let remote: std::net::SocketAddr = "10.0.0.5:1234".parse().expect("addr");
+        let ctx = RequestContext::new(
+            http::Method::POST,
+            "/auth/magic-generate/",
+            "",
+            headers,
+            Some(remote),
+        );
+        assert_eq!(client_ident(&ctx), "203.0.113.7");
+        let none = RequestContext::new(
+            http::Method::POST,
+            "/auth/magic-generate/",
+            "",
+            http::HeaderMap::new(),
+            None,
+        );
+        assert_eq!(client_ident(&none), "None");
     }
 
     #[test]

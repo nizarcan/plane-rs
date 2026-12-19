@@ -18,12 +18,8 @@
 //!
 //! ## Bugs ported as they are
 //!
-//! * **`CycleDetail.patch` ignores the narrowed body** (`cycle.py:559-573`):
-//!   for a completed cycle the view builds `request_data = {"sort_order": …}`
-//!   (or 400s without it) but then hands `request.data` to the serializer, so
-//!   every field of the body is applied, not just `sort_order`.
 //! * **`CycleCreateSerializer` never sets the serializer's date timezone**
-//!   (`serializers/cycle.py:30-36` reads `context["project"]`, which the view
+//!   (`serializers/cycle.py:36-42` reads `context["project"]`, which the view
 //!   does not pass, `cycle.py:310-312`), so a date is interpreted in the
 //!   request's active timezone and `convert_to_utc` then re-localizes its
 //!   *date* in the project's timezone.
@@ -42,13 +38,17 @@
 //!
 //! `POST pr/cycles/` and `PATCH pr/cycles/{pk}/` use the generated
 //! `CycleCreateSerializer`/`CycleUpdateSerializer` field tables plus
-//! `CycleCreateSerializer.validate` (`api/serializers/cycle.py:61-98`) — the
-//! project lookup, the `cycle_view` gate, the date order, `convert_to_utc`
-//! (the `+1s`/`23:59:00` rule and the "today in the project's zone → now"
-//! branch, [`plane_http_app::cycles::write::convert_to_utc`]) and the
-//! `owned_by` default. The create's duplicate `(external_source, external_id)`
-//! check answers 409 with the existing row's id; the PATCH's reports the
-//! **URL** cycle's id.
+//! `CycleCreateSerializer.validate` (`api/serializers/cycle.py:67-113`) — the
+//! project lookup, the `cycle_view` gate, the date order, the 3660-day range
+//! limit (`plane/utils/date_range.py`), `convert_to_utc` (the
+//! `+1s`/`23:59:00` rule and the "today in the project's zone → now" branch,
+//! [`plane_http_app::cycles::write::convert_to_utc`]), the active-project-member
+//! check for `owned_by` and its default. `CycleUpdateSerializer` also validates
+//! and saves `sort_order` (`api/serializers/cycle.py:116-135`); a completed
+//! cycle's PATCH is narrowed to `{"sort_order": …}` for validation, the
+//! duplicate check and `model_activity` (`api/views/cycle.py:559-598`). The
+//! create's duplicate `(external_source, external_id)` check answers 409 with
+//! the existing row's id; the PATCH's reports the **URL** cycle's id.
 //!
 //! `POST …/cycle-issues/` inserts one row per requested issue with
 //! `ignore_conflicts=True` (so an issue already in this cycle is a no-op but
@@ -68,7 +68,7 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use plane_core::error::APPLICATION_JSON;
 use plane_db::JsonText;
 use plane_db::hooks;
@@ -91,7 +91,7 @@ use plane_serializers::{
 use uuid::Uuid;
 
 use crate::common::page;
-use crate::common::render::RequestRender;
+use crate::common::render::{RequestRender, V1Context, user_lite_context};
 use crate::cycles_queries as queries;
 use crate::issues;
 
@@ -500,21 +500,37 @@ fn requested_expansions<'a>(ctx: &'a ViewCtx<'a>) -> Vec<&'a str> {
     ctx.expand().unwrap_or_default()
 }
 
-fn render_cycle(
+fn render_cycle_with_context(
     ctx: &ViewCtx<'_>,
     relations: &CycleRelations,
     row: &CycleRow,
+    v1: V1Context,
 ) -> Result<Vec<u8>, ViewError> {
     let prepared = RequestRender::from_ctx(ctx);
     let requested = requested_expansions(ctx);
     let values = expansion_values(row, relations, &requested);
     let expansions = Expansions::new(&requested, &values);
-    let render_ctx = prepared.render_ctx().with_expansions(expansions);
+    let render_ctx = prepared
+        .render_ctx()
+        .with_expansions(expansions)
+        .with_v1(v1);
     plane_serializers::render(&row.serializer(), &render_ctx).map_err(ViewError::from)
+}
+
+async fn render_cycle(
+    ctx: &ViewCtx<'_>,
+    relations: &CycleRelations,
+    row: &CycleRow,
+) -> Result<Vec<u8>, ViewError> {
+    let client = client(ctx)?;
+    let v1 = user_lite_context(ctx, client).await?;
+    render_cycle_with_context(ctx, relations, row, v1)
 }
 
 /// Render a page of cycles, loading the page's `expand=` relations once.
 async fn render_cycles(ctx: &ViewCtx<'_>, rows: &[CycleRow]) -> Result<Vec<u8>, ViewError> {
+    let client = client(ctx)?;
+    let v1 = user_lite_context(ctx, client).await?;
     let requested = requested_expansions(ctx);
     let relations = load_relations(ctx, rows, &requested).await?;
     let mut body = Vec::with_capacity(rows.len() * 512 + 2);
@@ -523,7 +539,7 @@ async fn render_cycles(ctx: &ViewCtx<'_>, rows: &[CycleRow]) -> Result<Vec<u8>, 
         if index != 0 {
             body.push(b',');
         }
-        body.extend(render_cycle(ctx, &relations, row)?);
+        body.extend(render_cycle_with_context(ctx, &relations, row, v1)?);
     }
     body.push(b']');
     Ok(body)
@@ -871,7 +887,7 @@ pub fn detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         Ok(ViewResponse::raw(
             200,
             APPLICATION_JSON,
-            render_cycle(ctx, &relations, &decoded)?,
+            render_cycle(ctx, &relations, &decoded).await?,
         ))
     })
 }
@@ -1100,7 +1116,7 @@ pub(crate) async fn issue_scope_page(
         .ok_or_else(|| ViewError::Unknown("count returned no row".to_owned()))?;
     let total: i64 = total_row.try_get(0).map_err(db_error)?;
 
-    let results = issues::render_issues(ctx, &bundles)?;
+    let results = issues::render_issues(ctx, &bundles).await?;
     Ok(ViewResponse::raw(
         200,
         APPLICATION_JSON,
@@ -1205,8 +1221,36 @@ pub fn issue_detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
         };
         let prepared = RequestRender::from_ctx(ctx);
         let requested = requested_expansions(ctx);
+        let mut user_ids = Vec::new();
+        if requested.contains(&"created_by") {
+            user_ids.extend(serializer.created_by);
+        }
+        if requested.contains(&"updated_by") {
+            user_ids.extend(serializer.updated_by);
+        }
+        user_ids.sort_unstable();
+        user_ids.dedup();
+        let users = issues::load_users(client, &user_ids).await?;
+        let created_by = serializer
+            .created_by
+            .and_then(|id| users.get(&id))
+            .map(issues::UserLiteOwned::serializer);
+        let updated_by = serializer
+            .updated_by
+            .and_then(|id| users.get(&id))
+            .map(issues::UserLiteOwned::serializer);
+        let v1 = user_lite_context(ctx, client).await?;
+        let mut resolved: Vec<Expansion<'_>> = Vec::new();
+        for (name, user) in [("created_by", &created_by), ("updated_by", &updated_by)] {
+            if let Some(user) = user {
+                resolved.push(Expansion {
+                    name,
+                    value: DrfValue::nested(user),
+                });
+            }
+        }
         let values: Vec<Expansion<'_>> =
-            crate::common::render::expansions(&requested, &[], |name| match name {
+            crate::common::render::expansions(&requested, &resolved, |name| match name {
                 "issue" => Some(serializer.issue),
                 "cycle" => Some(serializer.cycle),
                 "project" => Some(serializer.project),
@@ -1216,7 +1260,10 @@ pub fn issue_detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
                 _ => None,
             });
         let expansions = Expansions::new(&requested, &values);
-        let render_ctx = prepared.render_ctx().with_expansions(expansions);
+        let render_ctx = prepared
+            .render_ctx()
+            .with_expansions(expansions)
+            .with_v1(v1);
         let body = plane_serializers::render(&serializer, &render_ctx).map_err(ViewError::from)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
@@ -1500,6 +1547,27 @@ pub(crate) fn raw_body_field(data: &Data, key: &str) -> Option<plane_serde::pyjs
     }
 }
 
+/// `request_data = {"sort_order": request_data.get("sort_order", cycle.sort_order)}`
+/// for a completed cycle (`api/views/cycle.py:561-564`). The caller has
+/// already checked that the key is present, so `.get` returns its value even
+/// when it is `null`; for a form it is the last string value as a plain dict.
+fn sort_order_only_data(data: &Data) -> Result<plane_serde::pyjson::Value, ViewError> {
+    use plane_serde::pyjson::{PyDict, PyStr, Value as Json};
+    let value = match data {
+        Data::Json(Json::Dict(map)) => map.get("sort_order").cloned(),
+        Data::Form(query) => query.get("sort_order").map(Json::from),
+        Data::Json(_) => None,
+    };
+    let Some(value) = value else {
+        return Err(ViewError::Unknown(
+            "sort_order disappeared from request.data".to_owned(),
+        ));
+    };
+    let mut narrowed = PyDict::new();
+    narrowed.insert(PyStr::new("sort_order"), value);
+    Ok(Json::Dict(narrowed))
+}
+
 /// `serializers.ValidationError("MSG")` from a serializer's `validate()`:
 /// DRF wraps the string in `non_field_errors` (`rest_framework/serializers.py:
 /// 314-345`).
@@ -1634,6 +1702,10 @@ fn json_column(value: Option<&JsonText>) -> plane_serde::pyjson::Value {
 // 279 POST — create
 // ---------------------------------------------------------------------------
 
+/// `MAX_SORT_ORDER` (`api/serializers/cycle.py:18`): well inside the range
+/// where ranks stay distinct after adding or subtracting 10000.
+const MAX_SORT_ORDER: f64 = 1e9;
+
 /// The `CycleCreateSerializer.validate` fields, after the generated field pass.
 struct CycleWrite {
     name: Option<String>,
@@ -1644,9 +1716,12 @@ struct CycleWrite {
     external_source: Option<String>,
     external_id: Option<String>,
     timezone: String,
+    /// `CycleUpdateSerializer` only.
+    sort_order: Option<f64>,
     /// Whether the body carried each nullable field (explicit `null` included).
     start_date_present: bool,
     end_date_present: bool,
+    owned_by_present: bool,
 }
 
 /// Read a finished `CycleCreateSerializer`/`CycleUpdateSerializer` pass.
@@ -1660,22 +1735,43 @@ fn cycle_write(values: &plane_http_app::write::Validated) -> Result<CycleWrite, 
         external_source: values.text("external_source").map(str::to_owned),
         external_id: values.text("external_id").map(str::to_owned),
         timezone: values.text("timezone").unwrap_or("UTC").to_owned(),
+        sort_order: values.float("sort_order"),
         start_date_present: values.contains("start_date"),
         end_date_present: values.contains("end_date"),
+        owned_by_present: values.contains("owned_by"),
     })
 }
 
-/// `CycleCreateSerializer.validate` (`api/serializers/cycle.py:61-98`): the
-/// project lookup, the `cycle_view` gate, the date order, `convert_to_utc`
-/// and the `owned_by` default.
+/// The generated `CycleUpdateSerializer` field table plus
+/// `validate_sort_order` (`api/serializers/cycle.py:131-135`).
+async fn validate_update_serializer(
+    serializer: &mut plane_http_app::write::Serializer<'_>,
+    client: &deadpool_postgres::Client,
+) -> Result<(), ViewError> {
+    plane_http_app::write::generated::cycle_update_serializer::validate(serializer, client).await?;
+    if let Some(plane_http_app::write::Value::Float(value)) = serializer.value("sort_order")
+        && value.abs() > MAX_SORT_ORDER
+    {
+        serializer.push_error(
+            "sort_order",
+            plane_http_app::write::Detail::new("sort_order is out of range.", "invalid"),
+        );
+    }
+    Ok(())
+}
+
+/// `CycleCreateSerializer.validate` (`api/serializers/cycle.py:67-113`): the
+/// project lookup, the `cycle_view` gate, the date order, the range limit,
+/// `convert_to_utc`, the active-project-member check for `owned_by` and its
+/// default.
 async fn validate_cycle_write(
     ctx: &ViewCtx<'_>,
     client: &deadpool_postgres::Client,
     project_id: Uuid,
-    partial: bool,
+    instance_dates: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
     write: &mut CycleWrite,
 ) -> Result<Option<ViewResponse>, ViewError> {
-    // `Project.objects.filter(id=project_id).first()` (`:71-75`) — the default
+    // `Project.objects.filter(id=project_id).first()` (`:77-79`) — the default
     // manager, so a soft-deleted project is "Project not found".
     let project = client
         .query_opt(queries::CYCLE_PROJECT.sql, &[&project_id])
@@ -1690,10 +1786,41 @@ async fn validate_cycle_write(
             "Cycles are not enabled for this project",
         )));
     }
-    if let (Some(start), Some(end)) = (write.start_date, write.end_date) {
-        if start > end {
-            return Ok(Some(non_field_errors("Start date cannot exceed end date")));
+    if let (Some(start), Some(end)) = (write.start_date, write.end_date)
+        && start > end
+    {
+        return Ok(Some(non_field_errors("Start date cannot exceed end date")));
+    }
+
+    // `validate_range(data, self.instance, "start_date", "end_date")`
+    // (`:88`, `utils/date_range.py:22-39`): an update that touches neither date
+    // skips the check, and a missing side falls back to the stored instance.
+    if !(instance_dates.is_some() && !write.start_date_present && !write.end_date_present) {
+        let active = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let start_day = if write.start_date_present {
+            write
+                .start_date
+                .map(|value| value.with_timezone(&active).date_naive())
+        } else {
+            instance_dates.and_then(|(start, _)| start)
+        };
+        let end_day = if write.end_date_present {
+            write
+                .end_date
+                .map(|value| value.with_timezone(&active).date_naive())
+        } else {
+            instance_dates.and_then(|(_, end)| end)
+        };
+        if let (Some(start_day), Some(end_day)) = (start_day, end_day)
+            && plane_core::date_range::range_too_long(start_day, end_day)
+        {
+            return Ok(Some(non_field_errors(
+                &plane_core::date_range::range_error_message(),
+            )));
         }
+    }
+
+    if let (Some(start), Some(end)) = (write.start_date, write.end_date) {
         let timezone: String = project.try_get(2).map_err(db_error)?;
         let project_timezone = chrono_tz::Tz::from_str(&timezone)
             .map_err(|_| ViewError::Unknown(format!("UnknownTimeZoneError: {timezone}")))?;
@@ -1714,9 +1841,28 @@ async fn validate_cycle_write(
             now,
         ));
     }
+
+    // The owner is expanded into user details on read, so only an active
+    // member of this project can be named (`:101-107`).
+    if let Some(owned_by) = write.owned_by {
+        let member = client
+            .query_opt(
+                queries::CYCLE_PROJECT_MEMBER_ACTIVE.sql,
+                &[&project_id, &owned_by],
+            )
+            .await
+            .map_err(db_error)?;
+        if member.is_none() {
+            return Ok(Some(plane_http_app::write::field_string_error(
+                "owned_by",
+                "The owner must be an active member of this project.",
+            )));
+        }
+    }
+
     // `if not data.get("owned_by") and (self.instance is None or "owned_by" in
-    // data)` (`:95-96`).
-    if write.owned_by.is_none() && (!partial || has_key(ctx.data()?, "owned_by")) {
+    // data)` (`:109-111`).
+    if write.owned_by.is_none() && (instance_dates.is_none() || write.owned_by_present) {
         write.owned_by = Some(issues::user_id(ctx)?);
     }
     Ok(None)
@@ -1751,7 +1897,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         };
         let mut write = cycle_write(&values)?;
         if let Some(response) =
-            validate_cycle_write(ctx, client, params.project_id, false, &mut write).await?
+            validate_cycle_write(ctx, client, params.project_id, None, &mut write).await?
         {
             return Ok(response);
         }
@@ -1827,7 +1973,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             .map_err(integrity_or_unknown)?;
 
         // `model_activity.delay(..., current_instance=None, ...)` (`:339-347`).
-        publish_cycle_activity(ctx, &params.slug, id, None, params.user_id).await?;
+        publish_cycle_activity(ctx, &params.slug, id, None, params.user_id, None).await?;
 
         // `Cycle.objects.get(pk=serializer.instance.id)` (`:349`).
         let row = client
@@ -1902,19 +2048,30 @@ pub(crate) async fn publish_model_activity(
     current_instance: Option<String>,
     user: Uuid,
 ) -> Result<(), ViewError> {
-    publish_model_activity_named(ctx, "module", slug, model_id, current_instance, user).await
+    publish_model_activity_named(ctx, "module", slug, model_id, current_instance, user, None).await
 }
 
 /// `model_activity.delay(model_name="cycle", …)` (`cycle.py:339-347`,
-/// `:595-603`).
+/// `:595-603`). A completed cycle's PATCH passes the narrowed
+/// `{"sort_order": …}` request data explicitly.
 async fn publish_cycle_activity(
     ctx: &ViewCtx<'_>,
     slug: &str,
     cycle_id: Uuid,
     current_instance: Option<String>,
     user: Uuid,
+    requested_data: Option<TaskArg>,
 ) -> Result<(), ViewError> {
-    publish_model_activity_named(ctx, "cycle", slug, cycle_id, current_instance, user).await
+    publish_model_activity_named(
+        ctx,
+        "cycle",
+        slug,
+        cycle_id,
+        current_instance,
+        user,
+        requested_data,
+    )
+    .await
 }
 
 async fn publish_model_activity_named(
@@ -1924,6 +2081,7 @@ async fn publish_model_activity_named(
     cycle_id: Uuid,
     current_instance: Option<String>,
     user: Uuid,
+    requested_data: Option<TaskArg>,
 ) -> Result<(), ViewError> {
     let origin = plane_auth::base_host(
         ctx.settings,
@@ -1938,7 +2096,10 @@ async fn publish_model_activity_named(
         plane_jobs::celery::tasks::model_activity(plane_jobs::celery::tasks::ModelActivityCall {
             model_name: model_name.to_owned(),
             model_id: cycle_id.to_string(),
-            requested_data: plane_http_app::write::request_data_arg(ctx)?,
+            requested_data: match requested_data {
+                Some(value) => value,
+                None => plane_http_app::write::request_data_arg(ctx)?,
+            },
             current_instance,
             actor_id: user,
             slug: slug.to_owned(),
@@ -1984,36 +2145,50 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         }
 
         let data = ctx.data()?;
-        if cycle
+        let completed = cycle
             .end_date
-            .is_some_and(|end| end < plane_http_app::write::now())
-            && !has_key(data, "sort_order")
-        {
-            return Ok(error_body(
-                400,
-                "The Cycle has already been completed so it cannot be edited",
-            ));
-        }
+            .is_some_and(|end| end < plane_http_app::write::now());
+        let completed_data = if completed {
+            if !has_key(data, "sort_order") {
+                return Ok(error_body(
+                    400,
+                    "The Cycle has already been completed so it cannot be edited",
+                ));
+            }
+            // Only `sort_order` may change on a completed cycle: Python
+            // reassigns `request_data = {"sort_order": …}` and passes that to
+            // the serializer, duplicate check and `model_activity`
+            // (`api/views/cycle.py:559-598`).
+            Some(sort_order_only_data(data)?)
+        } else {
+            None
+        };
 
-        let mut serializer = plane_http_app::write::Serializer::new(ctx, true)?;
-        plane_http_app::write::generated::cycle_update_serializer::validate(
-            &mut serializer,
-            client,
-        )
-        .await?;
+        let mut serializer = match completed_data.as_ref() {
+            Some(value) => plane_http_app::write::Serializer::from_value(ctx, value, true),
+            None => plane_http_app::write::Serializer::new(ctx, true)?,
+        };
+        validate_update_serializer(&mut serializer, client).await?;
         let values = match serializer.finish() {
             Ok(values) => values,
             Err(errors) => return Ok(errors.into_response()),
         };
+        let activity_request_data = completed_data.map(TaskArg::Json);
         let mut write = cycle_write(&values)?;
+        let instance_dates = Some((
+            cycle.start_date.map(|value| value.date_naive()),
+            cycle.end_date.map(|value| value.date_naive()),
+        ));
         if let Some(response) =
-            validate_cycle_write(ctx, client, params.project_id, true, &mut write).await?
+            validate_cycle_write(ctx, client, params.project_id, instance_dates, &mut write).await?
         {
             return Ok(response);
         }
 
-        // The duplicate check reports the **URL** object's id (`:575-591`).
-        if let Some(external_id) = data_string(data, "external_id")
+        // The duplicate check reports the **URL** object's id (`:575-591`). A
+        // completed cycle's narrowed `request_data` has no `external_id`.
+        if !completed
+            && let Some(external_id) = data_string(data, "external_id")
             && data_truthy(data, "external_id")
             && cycle.external_id.as_deref() != Some(external_id)
         {
@@ -2071,6 +2246,10 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         } else {
             cycle.timezone.clone()
         };
+        let sort_order = match write.sort_order {
+            Some(value) if values.contains("sort_order") => value,
+            _ => cycle.sort_order,
+        };
         let update = queries::CYCLE_UPDATE
             .prepare(client)
             .await
@@ -2087,6 +2266,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
                     &external_source,
                     &external_id,
                     &timezone,
+                    &sort_order,
                     &now,
                     &Some(params.user_id),
                     &pk,
@@ -2107,6 +2287,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             pk,
             Some(current_instance),
             params.user_id,
+            activity_request_data,
         )
         .await?;
         Ok(ViewResponse::raw(
@@ -2494,8 +2675,6 @@ pub(crate) enum ActivityShape {
     View,
     /// No `notification`, no `origin` (`cycle.py:1164-1177`).
     Bare,
-    /// `origin` last, no `notification` (`module.py:563-578`, `:771-785`).
-    WithOrigin,
 }
 
 /// `ModuleIssueSerializer(get_queryset(), many=True)`: the same row shape as
@@ -2532,7 +2711,7 @@ pub(crate) async fn publish_issue_activity(
     );
     let call = match shape {
         ActivityShape::Bare => plane_jobs::celery::tasks::IssueActivityCall::bare(base),
-        ActivityShape::View | ActivityShape::WithOrigin => {
+        ActivityShape::View => {
             let origin = plane_auth::base_host(
                 ctx.settings,
                 plane_auth::LoginFlags {
@@ -2541,11 +2720,7 @@ pub(crate) async fn publish_issue_activity(
                 },
             )
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
-            if shape == ActivityShape::View {
-                plane_jobs::celery::tasks::IssueActivityCall::view(base, origin)
-            } else {
-                plane_jobs::celery::tasks::IssueActivityCall::with_origin(base, origin)
-            }
+            plane_jobs::celery::tasks::IssueActivityCall::view(base, origin)
         }
     };
     let message = plane_jobs::celery::tasks::issue_activity(call);

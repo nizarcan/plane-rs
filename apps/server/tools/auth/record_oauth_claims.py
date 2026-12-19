@@ -195,10 +195,18 @@ def build_auth_url_cases():
             action,
         )
 
-    google = {"GOOGLE_CLIENT_ID": "google-client", "GOOGLE_CLIENT_SECRET": "google-secret"}
+    google = {
+        "GOOGLE_CLIENT_ID": "google-client",
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1",
+    }
     cases.append(auth_url(google_module, google, "0123456789abcdef0123456789abcdef"))
-    cases.append(auth_url(google_module, {"GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "s"}, "s"))
-    github = {"GITHUB_CLIENT_ID": "github-client", "GITHUB_CLIENT_SECRET": "github-secret"}
+    cases.append(auth_url(google_module, {"GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "s", "IS_GOOGLE_ENABLED": "1"}, "s"))
+    github = {
+        "GITHUB_CLIENT_ID": "github-client",
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
+    }
     cases.append(auth_url(github_module, github, "0123456789abcdef0123456789abcdef"))
     github_org = dict(github, GITHUB_ORGANIZATION_ID="acme")
     cases.append(auth_url(github_module, github_org, "0123456789abcdef0123456789abcdef"))
@@ -206,6 +214,7 @@ def build_auth_url_cases():
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
         "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1",
     }
     cases.append(auth_url(gitlab_module, gitlab, "0123456789abcdef0123456789abcdef"))
     cases.append(auth_url(gitlab_module, dict(gitlab, GITLAB_HOST=""), "s"))
@@ -213,6 +222,7 @@ def build_auth_url_cases():
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
         "GITEA_HOST": "http://127.0.0.1:18400/",
+        "IS_GITEA_ENABLED": "1",
     }
     cases.append(auth_url(gitea_module, gitea, "0123456789abcdef0123456789abcdef"))
     cases.append(auth_url(gitea_module, dict(gitea, GITEA_HOST="gitea.example.test"), "s"))
@@ -251,17 +261,27 @@ TOKEN_RESPONSES = {
 
 def build_token_cases():
     cases = []
-    google = {"GOOGLE_CLIENT_ID": "google-client", "GOOGLE_CLIENT_SECRET": "google-secret"}
-    github = {"GITHUB_CLIENT_ID": "github-client", "GITHUB_CLIENT_SECRET": "github-secret"}
+    google = {
+        "GOOGLE_CLIENT_ID": "google-client",
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1",
+    }
+    github = {
+        "GITHUB_CLIENT_ID": "github-client",
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
+    }
     gitlab = {
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
         "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1",
     }
     gitea = {
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
         "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1",
     }
     for kind in ("token-ok", "token-minimal", "token-zero-expiry", "token-string-expiry"):
         cases.append(
@@ -358,7 +378,11 @@ def userinfo_case(module, config, payload, extra=None, org=None):
 
 def build_user_data_cases():
     cases = []
-    google = {"GOOGLE_CLIENT_ID": "google-client", "GOOGLE_CLIENT_SECRET": "google-secret"}
+    google = {
+        "GOOGLE_CLIENT_ID": "google-client",
+        "GOOGLE_CLIENT_SECRET": "google-secret",
+        "IS_GOOGLE_ENABLED": "1",
+    }
     for verified in (True, False, None, 1):
         payload = {
             "id": 1001,
@@ -374,6 +398,7 @@ def build_user_data_cases():
         "GITLAB_CLIENT_ID": "gitlab-client",
         "GITLAB_CLIENT_SECRET": "gitlab-secret",
         "GITLAB_HOST": "http://127.0.0.1:18400",
+        "IS_GITLAB_ENABLED": "1",
     }
     for confirmed in (
         "2026-01-01T00:00:00Z",
@@ -389,7 +414,11 @@ def build_user_data_cases():
         }
         cases.append(userinfo_case(gitlab_module, gitlab, payload))
 
-    github = {"GITHUB_CLIENT_ID": "github-client", "GITHUB_CLIENT_SECRET": "github-secret"}
+    github = {
+        "GITHUB_CLIENT_ID": "github-client",
+        "GITHUB_CLIENT_SECRET": "github-secret",
+        "IS_GITHUB_ENABLED": "1",
+    }
     userinfo = {
         "id": 3001,
         "login": "ada",
@@ -473,6 +502,7 @@ def build_user_data_cases():
         "GITEA_CLIENT_ID": "gitea-client",
         "GITEA_CLIENT_SECRET": "gitea-secret",
         "GITEA_HOST": "http://127.0.0.1:18400",
+        "IS_GITEA_ENABLED": "1",
     }
     gitea_user = {
         "id": 4001,

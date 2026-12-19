@@ -35,6 +35,8 @@
 //! * `get_redirection_path` returns bare slugs (`redirection_path.py:14,30,46`),
 //!   which `validate_next_path` drops for lack of a leading `/`: an app
 //!   sign-in/up without `next_path` lands on the base URL, never a workspace.
+//!   When `next_path` is present it wins over the autoset/onboarded branch
+//!   (`views/app/magic.py:112-114`), so an invite link returns to itself.
 //! * The space success redirect is `base_host(...).rstrip("/") +
 //!   validate_next_path(next_path)` (`space/magic.py:106`), so no `next_path`
 //!   yields the base **without** its trailing slash.
@@ -145,7 +147,7 @@ async fn generate_impl(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     // `MagicCodeProvider(request=request, key=email)`; both configuration
     // rejections are inside the `try` (`:54-59`).
     let provider = match MagicCodeProvider::new(email.clone(), None, magic_flags(&configuration)) {
-        Ok(provider) => provider,
+        Ok(provider) => provider.with_client_ip(plane_auth::auth_flow::client_ident(ctx.ctx)),
         Err(error) => return auth_error_response(error),
     };
     let issued = match provider.initiate(client, redis).await {
@@ -306,18 +308,19 @@ async fn redirect_flow_impl(ctx: &ViewCtx<'_>, flow: Flow) -> Result<ViewRespons
     support::user_login(ctx, client, &mut user, flags).await?;
 
     if flow.is_app() {
-        // `path = str(next_path) if next_path else str(get_redirection_path(user))`
-        // (`:117`, `:182-185`), except for the autoset+onboarded branch.
-        let path = if let Some(profile) = profile
+        // App sign-in: `if next_path: path = str(next_path)` first, then the
+        // autoset+onboarded `/` branch, else `get_redirection_path`
+        // (`views/app/magic.py:112-121`). App sign-up: `if next_path` else
+        // `get_redirection_path` (`:190-193`).
+        let path = if let Some(next) = next_path.as_deref().filter(|value| !value.is_empty()) {
+            next.to_string()
+        } else if let Some(profile) = profile
             && user.is_password_autoset
             && profile.is_onboarded
         {
             "/".to_string()
         } else {
-            match next_path.as_deref().filter(|value| !value.is_empty()) {
-                Some(next) => next.to_string(),
-                None => support::redirection_path(client, &user).await?,
-            }
+            support::redirection_path(client, &user).await?
         };
         return support::app_success_redirect(ctx, flags, Some(&path));
     }
@@ -346,7 +349,8 @@ async fn authenticate(
         format!("magic_{email}"),
         Some(code.to_string()),
         magic_flags(&configuration),
-    )?;
+    )?
+    .with_client_ip(plane_auth::auth_flow::client_ident(ctx.ctx));
     let redis = redis_opt(ctx).ok_or_else(|| {
         AdapterError::Internal(
             "the process has no Redis connection; redis_instance() would raise".to_string(),
@@ -374,7 +378,8 @@ async fn authenticate(
     } else {
         None
     };
-    let completed = complete_login_or_signup(&context, &provider, callback, enable_signup).await?;
+    let completed =
+        complete_login_or_signup(&context, &provider, callback, enable_signup, None).await?;
     Ok(completed.user)
 }
 

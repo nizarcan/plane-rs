@@ -26,11 +26,11 @@
 //!   every column, so the row's `deleted_at`, `updated_at`, `created_by_id` and
 //!   `updated_by_id` all change (`plane/db/models/base.py:23-50`,
 //!   `plane/db/mixins.py:70-84`).
-//! * The task's own `created_by_id = user_id` / `updated_by_id = user_id`
-//!   followed by `save(update_fields=[...])` is a **no-op**: `BaseModel.save`
-//!   overwrites both attributes with `None` before writing them. The row keeps
-//!   `NULL` (`recent_visited_task.py:54-56`). The oracle run in `difftest task`
-//!   proves it.
+//! * The audit columns are set in the INSERT itself together with
+//!   `disable_auto_set_user=True` (`recent_visited_task.py:46-58`): the new
+//!   row stores `created_by_id = updated_by_id = user_id` in one statement,
+//!   with no follow-up `save(update_fields=...)` that could race a concurrent
+//!   eviction of the row.
 //! * The trim's `delete()` also publishes `soft_delete_related_objects.delay`
 //!   (`plane/db/mixins.py:78`). For this model `_meta.get_fields()` has no
 //!   auto-created reverse relation, so that task only re-saves the
@@ -230,17 +230,16 @@ async fn run(context: &TaskContext, client: &Client, visit: &Visit) -> Result<()
         }
     }
 
-    // `UserRecentVisit.objects.create(...)`: `visited_at` explicit, the audit
-    // columns from `auto_now_add`/`auto_now`, `created_by`/`updated_by` NULL
-    // because there is no current user in a task.
+    // `UserRecentVisit(..., created_by_id=user_id,
+    // updated_by_id=user_id).save(disable_auto_set_user=True)`
+    // (`recent_visited_task.py:46-58`): one INSERT sets the audit columns to
+    // the visiting user; `visited_at` is explicit and `created_at`/`updated_at`
+    // come from `auto_now_add`/`auto_now`.
     let id = Uuid::new_v4();
     let now: DateTime<Utc> = Utc::now();
     client
         .execute(
-            "INSERT INTO user_recent_visits \
-             (id, created_at, updated_at, created_by_id, updated_by_id, deleted_at, \
-              workspace_id, project_id, entity_identifier, entity_name, user_id, visited_at) \
-             VALUES ($1, $2, $3, NULL, NULL, NULL, $4, $5, $6, $7, $8, $9)",
+            INSERT_VISIT_SQL,
             &[
                 &id,
                 &now,
@@ -257,6 +256,13 @@ async fn run(context: &TaskContext, client: &Client, visit: &Visit) -> Result<()
         .map_err(db)?;
     Ok(())
 }
+
+/// The single `INSERT` for a new visit; `$8` is `user_id` and is reused for
+/// `created_by_id` and `updated_by_id`.
+const INSERT_VISIT_SQL: &str = "INSERT INTO user_recent_visits \
+     (id, created_at, updated_at, created_by_id, updated_by_id, deleted_at, \
+      workspace_id, project_id, entity_identifier, entity_name, user_id, visited_at) \
+     VALUES ($1, $2, $3, $8, $8, NULL, $4, $5, $6, $7, $8, $9)";
 
 /// Any SQL failure is Django's `DatabaseError`, which the outer `except`
 /// swallows. The message is kept for the worker log.
@@ -295,6 +301,13 @@ mod tests {
         })))
         .expect("entity-keyed");
         assert_eq!(decoded.project_id, None);
+    }
+
+    #[test]
+    fn the_insert_sets_both_audit_columns_to_the_user() {
+        // `recent_visited_task.py:46-58`: created_by_id and updated_by_id are
+        // written in the INSERT itself, both bound to `$8` (`user_id`).
+        assert!(INSERT_VISIT_SQL.contains("VALUES ($1, $2, $3, $8, $8, NULL"));
     }
 
     #[test]

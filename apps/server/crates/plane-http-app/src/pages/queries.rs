@@ -55,7 +55,6 @@ use plane_db::plane_query;
 /// Parameters: `$1` workspace slug, `$2` project id, `$3` user id.
 pub const PAGES_SELECT: &str = "SELECT DISTINCT p.id AS id, p.name AS name, \
  p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
- p.parent_id AS parent_id, \
  EXISTS (SELECT 1 FROM user_favorites uf INNER JOIN workspaces ufw \
    ON uf.workspace_id = ufw.id \
    WHERE uf.deleted_at IS NULL AND uf.entity_identifier = p.id \
@@ -78,7 +77,7 @@ pub const PAGES_SELECT: &str = "SELECT DISTINCT p.id AS id, p.name AS name, \
  INNER JOIN project_members pm ON pr.id = pm.project_id \
  LEFT OUTER JOIN page_labels pl ON p.id = pl.page_id \
  WHERE p.deleted_at IS NULL AND w.slug = $1 AND pr.archived_at IS NULL \
- AND pm.is_active AND pm.member_id = $3 AND p.parent_id IS NULL \
+ AND pm.is_active AND pm.member_id = $3 \
  AND (p.owned_by_id = $3 OR p.access = 0) \
  AND EXISTS (SELECT 1 FROM project_pages x WHERE x.deleted_at IS NULL \
    AND x.page_id = p.id AND x.project_id = $2)";
@@ -100,7 +99,6 @@ plane_query! {
     PAGES_LIST = "pages_list",
     "SELECT DISTINCT p.id AS id, p.name AS name, \
      p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
-     p.parent_id AS parent_id, \
      EXISTS (SELECT 1 FROM user_favorites uf INNER JOIN workspaces ufw \
        ON uf.workspace_id = ufw.id \
        WHERE uf.deleted_at IS NULL AND uf.entity_identifier = p.id \
@@ -123,7 +121,7 @@ plane_query! {
      INNER JOIN project_members pm ON pr.id = pm.project_id \
      LEFT OUTER JOIN page_labels pl ON p.id = pl.page_id \
      WHERE p.deleted_at IS NULL AND w.slug = $1 AND pr.archived_at IS NULL \
-     AND pm.is_active AND pm.member_id = $3 AND p.parent_id IS NULL \
+     AND pm.is_active AND pm.member_id = $3 \
      AND (p.owned_by_id = $3 OR p.access = 0) \
      AND EXISTS (SELECT 1 FROM project_pages x WHERE x.deleted_at IS NULL \
        AND x.page_id = p.id AND x.project_id = $2) \
@@ -135,7 +133,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("is_favorite", Bool),
         ("is_locked", Bool),
         ("archived_at", Date),
@@ -164,7 +161,6 @@ plane_query! {
     PAGES_RETRIEVE = "pages_retrieve",
     "SELECT DISTINCT p.id AS id, p.name AS name, \
      p.owned_by_id AS owned_by_id, p.access AS access, p.color AS color, \
-     p.parent_id AS parent_id, \
      EXISTS (SELECT 1 FROM user_favorites uf INNER JOIN workspaces ufw \
        ON uf.workspace_id = ufw.id \
        WHERE uf.deleted_at IS NULL AND uf.entity_identifier = p.id \
@@ -187,7 +183,7 @@ plane_query! {
      INNER JOIN project_members pm ON pr.id = pm.project_id \
      LEFT OUTER JOIN page_labels pl ON p.id = pl.page_id \
      WHERE p.deleted_at IS NULL AND w.slug = $1 AND pr.archived_at IS NULL \
-     AND pm.is_active AND pm.member_id = $3 AND p.parent_id IS NULL \
+     AND pm.is_active AND pm.member_id = $3 \
      AND (p.owned_by_id = $3 OR p.access = 0) \
      AND EXISTS (SELECT 1 FROM project_pages x WHERE x.deleted_at IS NULL \
        AND x.page_id = p.id AND x.project_id = $2) \
@@ -201,7 +197,6 @@ plane_query! {
         ("owned_by_id", Uuid),
         ("access", Int2),
         ("color", Varchar),
-        ("parent_id", Uuid),
         ("is_favorite", Bool),
         ("is_locked", Bool),
         ("archived_at", Date),
@@ -265,7 +260,7 @@ plane_query! {
        INNER JOIN projects pr ON pp.project_id = pr.id \
        INNER JOIN project_members pm ON pr.id = pm.project_id \
        WHERE p.deleted_at IS NULL AND w.slug = $1 AND pr.archived_at IS NULL \
-       AND pm.is_active AND pm.member_id = $2 AND p.parent_id IS NULL \
+       AND pm.is_active AND pm.member_id = $2 \
        AND (p.owned_by_id = $2 OR p.access = 0) \
        AND EXISTS (SELECT 1 FROM project_pages x WHERE x.deleted_at IS NULL \
          AND x.page_id = p.id AND x.project_id = $3)) sub",
@@ -297,7 +292,7 @@ plane_query! {
        INNER JOIN projects pr ON pp.project_id = pr.id \
        INNER JOIN project_members pm ON pr.id = pm.project_id \
        WHERE p.deleted_at IS NULL AND w.slug = $1 AND pr.archived_at IS NULL \
-       AND pm.is_active AND pm.member_id = $2 AND p.parent_id IS NULL \
+       AND pm.is_active AND pm.member_id = $2 \
        AND (p.owned_by_id = $2 OR p.access = 0) \
        AND EXISTS (SELECT 1 FROM project_pages x WHERE x.deleted_at IS NULL \
          AND x.page_id = p.id AND x.project_id = $3) \

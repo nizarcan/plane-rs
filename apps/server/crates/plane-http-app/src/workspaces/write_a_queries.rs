@@ -183,6 +183,21 @@ plane_query! {
 }
 
 plane_query! {
+    /// The two columns `WorkSpaceSerializer.validate_logo_asset` reads off the
+    /// `FileAsset` instance DRF's `PrimaryKeyRelatedField` loaded
+    /// (`plane/app/serializers/workspace.py:72-79`):
+    /// `value.workspace_id != self.instance.id or value.entity_type != WORKSPACE_LOGO`.
+    ///
+    /// Bind order: `$1` asset id.
+    WORKSPACE_LOGO_ASSET_OWNER = "workspaces_a_logo_asset_owner",
+    "SELECT fa.workspace_id, fa.entity_type FROM file_assets fa WHERE fa.id = $1",
+    [
+        ("workspace_id", Uuid),
+        ("entity_type", Varchar),
+    ]
+}
+
+plane_query! {
     /// `Profile.objects.filter(last_workspace_id=id).update(last_workspace_id=None)`
     /// (`plane/app/views/workspace/base.py:161-165`).
     ///
@@ -256,6 +271,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &WORKSPACE_SAVE,
     &WORKSPACE_FOR_MEMBER_ASSET,
     &LOGO_ASSET_REF,
+    &WORKSPACE_LOGO_ASSET_OWNER,
     &PROFILES_CLEAR_LAST_WORKSPACE,
     &THEME_INSERT,
     &THEME_SAVE,

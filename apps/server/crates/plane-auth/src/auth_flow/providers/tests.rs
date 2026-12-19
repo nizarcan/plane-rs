@@ -60,6 +60,7 @@ fn google(config: &Map<String, Value>) -> GoogleConfiguration {
     GoogleConfiguration {
         client_id: value(config, "GOOGLE_CLIENT_ID"),
         client_secret: value(config, "GOOGLE_CLIENT_SECRET"),
+        is_enabled: value(config, "IS_GOOGLE_ENABLED"),
     }
 }
 
@@ -68,6 +69,7 @@ fn github(config: &Map<String, Value>) -> GithubConfiguration {
         client_id: value(config, "GITHUB_CLIENT_ID"),
         client_secret: value(config, "GITHUB_CLIENT_SECRET"),
         organization_id: value(config, "GITHUB_ORGANIZATION_ID"),
+        is_enabled: value(config, "IS_GITHUB_ENABLED"),
     }
 }
 
@@ -76,6 +78,7 @@ fn gitlab(config: &Map<String, Value>) -> GitlabConfiguration {
         client_id: value(config, "GITLAB_CLIENT_ID"),
         client_secret: value(config, "GITLAB_CLIENT_SECRET"),
         host: value(config, "GITLAB_HOST"),
+        is_enabled: value(config, "IS_GITLAB_ENABLED"),
     }
 }
 
@@ -84,6 +87,7 @@ fn gitea(config: &Map<String, Value>) -> GiteaConfiguration {
         client_id: value(config, "GITEA_CLIENT_ID"),
         client_secret: value(config, "GITEA_CLIENT_SECRET"),
         host: value(config, "GITEA_HOST"),
+        is_enabled: value(config, "IS_GITEA_ENABLED"),
     }
 }
 
@@ -527,6 +531,7 @@ fn gitea_host_must_have_an_http_scheme() {
         client_id: Some("id".to_string()),
         client_secret: Some("secret".to_string()),
         host: Some("gitea.example.test".to_string()),
+        is_enabled: Some("1".to_string()),
     };
     let error = GiteaProvider::new(&ctx, &base, None).expect_err("no scheme");
     assert_eq!(error.message(), "GITEA_NOT_CONFIGURED");
@@ -550,6 +555,7 @@ fn the_token_body_renders_none_for_a_missing_code() {
     let config = GoogleConfiguration {
         client_id: Some("id".to_string()),
         client_secret: Some("secret".to_string()),
+        is_enabled: Some("1".to_string()),
     };
     let provider = GoogleProvider::new(&ctx, &config, None).expect("configured");
     // `urlencode({"code": None, …})` is `code=None` (`urllib/parse.py`).

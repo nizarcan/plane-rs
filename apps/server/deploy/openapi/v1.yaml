@@ -14610,6 +14610,9 @@ components:
           maxLength: 255
         timezone:
           $ref: '#/components/schemas/TimezoneEnum'
+        sort_order:
+          type: number
+          format: double
     PatchedGenericAssetUpdateRequest:
       type: object
       description: |-
@@ -14845,6 +14848,9 @@ components:
           type: string
           nullable: true
           maxLength: 255
+        sort_order:
+          type: number
+          format: double
     PatchedProjectMemberRequest:
       type: object
       description: Serializer for project members.

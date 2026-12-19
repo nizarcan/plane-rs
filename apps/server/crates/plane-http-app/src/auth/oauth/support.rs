@@ -14,7 +14,8 @@
 //!   with `url_has_allowed_host_and_scheme`, not `get_safe_redirect_url`
 //!   (`views/space/email.py:98-103`);
 //! * Gitea builds every redirect with `urljoin`, so the app variant keeps the
-//!   session `host` as the base (`views/app/gitea.py:45,76,101`);
+//!   session `host` as the base (`views/app/gitea.py:45,76,101`); every Gitea
+//!   error branch appends the validated `next_path` (`:52,76,94`).
 //! * the space Gitea error redirects append the validated `next_path` to the
 //!   base with `?` while the success redirect concatenates it with no
 //!   separator (`views/space/gitea.py:49-51,101-103`).

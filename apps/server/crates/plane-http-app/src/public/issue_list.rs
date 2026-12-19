@@ -96,7 +96,11 @@ use crate::common::client;
 use crate::issues::lists::list_common::{map_query_error, user_timezone};
 use crate::write::error_body;
 
-/// `ProjectIssuesPublicEndpoint.get` (`plane/space/views/issue.py:109-244`).
+/// Subscriber, mention and intake relations are not public data, so they are
+/// not filterable on a board (`plane/space/views/issue.py:107-108`).
+const NON_PUBLIC_FILTERS: [&str; 4] = ["subscriber", "mentions", "intake_status", "inbox_status"];
+
+/// `ProjectIssuesPublicEndpoint.get` (`plane/space/views/issue.py:111-253`).
 pub(super) fn issues<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move { issues_inner(ctx).await })
 }
@@ -108,13 +112,22 @@ async fn issues_inner<'a>(ctx: &'a ViewCtx<'a>) -> Result<ViewResponse, ViewErro
         let timezone = user_timezone(ctx);
         let now = request_now();
 
-        // `issue_filters(request.query_params, "GET")` runs before the board
-        // lookup, so a malformed date is its 400 even for an unknown anchor.
-        let filters = match LegacyFilters::parse(&FilterParams::Get(ctx.query()), now.date_naive())
-        {
-            Ok(filters) => filters,
-            Err(error) => return map_query_error(error),
-        };
+        // `public_params = {k: v for k, v in request.query_params.items()
+        // if k not in NON_PUBLIC_FILTERS}`, then
+        // `issue_filters(public_params, "GET")`, before the board lookup, so a
+        // malformed date is its 400 even for an unknown anchor
+        // (`issue.py:111-117`).
+        let mut public_params = plane_drf::request::QueryDict::default();
+        for (key, value) in ctx.query().iter() {
+            if !NON_PUBLIC_FILTERS.contains(&key) {
+                public_params.push(key, value);
+            }
+        }
+        let filters =
+            match LegacyFilters::parse(&FilterParams::Get(&public_params), now.date_naive()) {
+                Ok(filters) => filters,
+                Err(error) => return map_query_error(error),
+            };
         let ordering = Ordering::resolve(ctx.query().get_or("order_by", "-created_at"));
 
         // `DeployBoard.objects.filter(...).first()` -> the view's own 404.

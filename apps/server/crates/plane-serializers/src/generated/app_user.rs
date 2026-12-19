@@ -22,18 +22,12 @@ pub struct AccountSerializer<'a> {
     pub provider_account_id: &'a str,
     /// `provider`: ChoiceField (source `provider`).
     pub provider: &'a str,
-    /// `access_token`: CharField (source `access_token`).
-    pub access_token: &'a str,
     /// `access_token_expired_at`: DateTimeField (source `access_token_expired_at`).
     pub access_token_expired_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// `refresh_token`: CharField (source `refresh_token`).
-    pub refresh_token: Option<&'a str>,
     /// `refresh_token_expired_at`: DateTimeField (source `refresh_token_expired_at`).
     pub refresh_token_expired_at: Option<chrono::DateTime<chrono::Utc>>,
     /// `last_connected_at`: DateTimeField (source `last_connected_at`).
     pub last_connected_at: chrono::DateTime<chrono::Utc>,
-    /// `id_token`: CharField (source `id_token`).
-    pub id_token: &'a str,
     /// `metadata`: JSONField (source `metadata`).
     pub metadata: Option<crate::fields::PgJson<'a>>,
     /// `user`: PrimaryKeyRelatedField (source `user`).
@@ -48,12 +42,9 @@ impl<'a> AccountSerializer<'a> {
         "updated_at",
         "provider_account_id",
         "provider",
-        "access_token",
         "access_token_expired_at",
-        "refresh_token",
         "refresh_token_expired_at",
         "last_connected_at",
-        "id_token",
         "metadata",
         "user",
     ];
@@ -91,18 +82,12 @@ impl<'a> crate::ser::DrfSerialize for AccountSerializer<'a> {
         if ctx.emits("provider", Self::MODE) {
             obj.field_dyn("provider", ctx, &self.provider)?;
         }
-        if ctx.emits("access_token", Self::MODE) {
-            obj.field_dyn("access_token", ctx, &self.access_token)?;
-        }
         if ctx.emits("access_token_expired_at", Self::MODE) {
             obj.field_dyn(
                 "access_token_expired_at",
                 ctx,
                 &crate::fields::drf_datetime_opt(self.access_token_expired_at, ctx.tz()),
             )?;
-        }
-        if ctx.emits("refresh_token", Self::MODE) {
-            obj.field_dyn("refresh_token", ctx, &self.refresh_token)?;
         }
         if ctx.emits("refresh_token_expired_at", Self::MODE) {
             obj.field_dyn(
@@ -117,9 +102,6 @@ impl<'a> crate::ser::DrfSerialize for AccountSerializer<'a> {
                 ctx,
                 &crate::fields::drf_datetime(self.last_connected_at, ctx.tz()),
             )?;
-        }
-        if ctx.emits("id_token", Self::MODE) {
-            obj.field_dyn("id_token", ctx, &self.id_token)?;
         }
         if ctx.emits("metadata", Self::MODE) {
             obj.field_json_dyn("metadata", ctx, self.metadata)?;

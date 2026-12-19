@@ -117,7 +117,10 @@ The owner wants short iterations. Unless a task says otherwise:
 
 ## Rust conventions
 
-- Edition 2024. Toolchain is the Homebrew `cargo`/`rustc` 1.99 (no rustup).
+- Edition 2024. The toolchain is pinned in `rust-toolchain.toml` (1.99);
+  `.mise.toml` installs it with Cargo wrapped by mbx for mise users. Plain
+  `rustup`/`cargo` still works. See "Disk use" in the repository `AGENTS.md`
+  for cache and target-directory rules.
 - Every `.rs`, `.py`, `.sh`, `.ts` file added starts with the licence header from
   `COPYRIGHT.txt`, in the file's comment syntax:
   ```

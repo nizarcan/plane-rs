@@ -16,7 +16,7 @@ ENABLE_DRF_SPECTACULAR=1 \
 .venv/bin/python ../server/tools/inventory/routes.py
 ```
 
-Generated from commit `26c84a701e2cb05cc2dfbb2f02927a85d93454f6` with Django 5.2.17 and DRF 3.18.3 (`ENABLE_DRF_SPECTACULAR=1`). `routes.json` is the machine-readable form of the same data.
+Generated from commit `08190e956a89c7e1f664a9cd76f246a536837bb2` with Django 5.2.20 and DRF 3.18.3 (`ENABLE_DRF_SPECTACULAR=1`). `routes.json` is the machine-readable form of the same data.
 
 `order` is the 0-based index in Django's first-match order. `methods` is the ViewSet action map for a ViewSet, the implemented handlers for an `APIView`/`GenericAPIView`, and the methods the class or decorators accept for a Django `View` or function view. `head` and `options` are omitted unless explicitly implemented; `drf_options` records that DRF answers `OPTIONS` on every DRF view even when it is not listed. A `[405]` after a method means the method is registered but `BaseViewSet.initial` refuses it at runtime — see hazard (g).
 
@@ -239,8 +239,8 @@ They were produced by counting `path()` calls, which is not the same as counting
 | 148 | `/api/workspaces/{slug}/projects/{project_id}/project-members/me/` | GET | `plane.app.views.project.member.ProjectMemberUserEndpoint` | IsAuthenticated | rust(GET) | verified |
 | 149 | `/api/workspaces/{slug}/user-favorite-projects/` | GET:list [405], POST:create | `plane.app.views.project.base.ProjectFavoritesViewSet` | IsAuthenticated | rust(GET,POST) | verified |
 | 150 | `/api/workspaces/{slug}/user-favorite-projects/{project_id}/` | DELETE:destroy | `plane.app.views.project.base.ProjectFavoritesViewSet` | IsAuthenticated | rust(DELETE) | verified |
-| 151 | `/api/workspaces/{slug}/projects/{project_id}/project-deploy-boards/` | GET:list, POST:create | `plane.app.views.project.base.DeployBoardViewSet` | ProjectMemberPermission | rust(GET,POST) | verified |
-| 152 | `/api/workspaces/{slug}/projects/{project_id}/project-deploy-boards/{pk}/` | GET:retrieve, PATCH:partial_update, DELETE:destroy | `plane.app.views.project.base.DeployBoardViewSet` | ProjectMemberPermission | rust(GET,PATCH,DELETE) | verified |
+| 151 | `/api/workspaces/{slug}/projects/{project_id}/project-deploy-boards/` | GET:list, POST:create | `plane.app.views.project.base.DeployBoardViewSet` | ProjectMemberPermission; POST allow(ADMIN;PROJECT) | rust(GET,POST) | verified |
+| 152 | `/api/workspaces/{slug}/projects/{project_id}/project-deploy-boards/{pk}/` | GET:retrieve, PATCH:partial_update, DELETE:destroy | `plane.app.views.project.base.DeployBoardViewSet` | ProjectMemberPermission; PATCH,DELETE allow(ADMIN;PROJECT) | rust(GET,PATCH,DELETE) | verified |
 | 153 | `/api/workspaces/{slug}/projects/{project_id}/archive/` | POST, DELETE | `plane.app.views.project.base.ProjectArchiveUnarchiveEndpoint` | IsAuthenticated; POST,DELETE allow(ADMIN,MEMBER;PROJECT) | rust(POST,DELETE) | verified |
 | 154 | `/api/workspaces/{slug}/projects/{project_id}/preferences/member/{member_id}/` | GET, PATCH | `plane.app.views.project.member.ProjectMemberPreferenceEndpoint` | IsAuthenticated; GET,PATCH allow(ADMIN,MEMBER,GUEST;PROJECT) | rust(GET,PATCH) | verified |
 | 155 | `/api/workspaces/{slug}/search/` | GET | `plane.app.views.search.base.GlobalSearchEndpoint` | IsAuthenticated | rust(GET) | verified |

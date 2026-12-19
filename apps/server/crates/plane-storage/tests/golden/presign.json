@@ -11114,7 +11114,7 @@
         "expiration": 604800
       },
       "expected": {
-        "url": "https://s3.example.com/uploads/3f9a1c2e-dead-beef-0000-4b1d/export-example-abc123-2026-11-16.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20261116%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261116T123456Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=0021e111e198e85c9acca32fc119356bda6ba414d52e38c633df711dceab7c6e"
+        "url": "https://s3.example.com/uploads/3f9a1c2e-dead-beef-0000-4b1d/export-example-abc123-2026-11-16.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20261116%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=20261116T123456Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=89d768f216c2c940a999f8285e8db052f0515331067b09a868e85627d9bd9037"
       }
     },
     {

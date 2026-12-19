@@ -37,30 +37,24 @@ pub struct GitlabProvider {
 }
 
 impl GitlabProvider {
-    /// `GitLabOAuthProvider.__init__` (`gitlab.py:25-75`).
+    /// `GitLabOAuthProvider.__init__` (`gitlab.py:25-75`), including
+    /// `IS_GITLAB_ENABLED == "1"` (`:48-53`).
     ///
     /// # Errors
     ///
-    /// [`AuthFlowError`] holding `GITLAB_NOT_CONFIGURED` when the id, the
-    /// secret or the host is missing (`:47-52`).
+    /// [`AuthFlowError`] holding `GITLAB_NOT_CONFIGURED` when the provider is
+    /// disabled or the id, the secret or the host is missing (`:48-53`).
     pub fn new(
         ctx: &RequestContext,
         config: &GitlabConfiguration,
         state: Option<&str>,
     ) -> Result<Self, AuthFlowError> {
-        let (Some(client_id), Some(client_secret), Some(host)) = (
-            config
-                .client_id
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config
-                .client_secret
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config.host.as_deref().filter(|value| !value.is_empty()),
-        ) else {
+        if !config.configured() {
             return Err(AuthFlowError::new(AuthErrorCode::GitlabNotConfigured));
-        };
+        }
+        let client_id = config.client_id.as_deref().unwrap_or_default();
+        let client_secret = config.client_secret.as_deref().unwrap_or_default();
+        let host = config.host.as_deref().unwrap_or_default();
         // The host is joined verbatim: no trailing-slash normalisation
         // (`gitlab.py:43-45`).
         let token_url = format!("{host}/oauth/token");

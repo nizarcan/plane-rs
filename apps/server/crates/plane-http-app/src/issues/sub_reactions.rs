@@ -7,15 +7,15 @@
 //! Python: `plane/app/views/issue/reaction.py:37-47`. `get_queryset`
 //! (`:21-35`) binds the row to the URL workspace/project/issue and to an active
 //! membership of the URL project, then orders `-created_at`; `list` runs the
-//! restricted-guest check first and then DRF's `ListModelMixin` (no paginator,
-//! so a bare array).
+//! restricted-guest check through `initial()` (a `PermissionDenied` 403 body)
+//! and then DRF's `ListModelMixin` (no paginator, so a bare array).
 //!
 //! `IssueReactionSerializer` is a plain `BaseSerializer`: `fields=`/`expand=`
 //! are inert.
 
 use tokio_postgres::Row;
 
-use plane_core::error::APPLICATION_JSON;
+use plane_core::error::{APPLICATION_JSON, ApiError};
 use plane_db::models::issue::IssueReaction;
 use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
@@ -88,8 +88,13 @@ pub fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         let issue_id = shared::kwarg_uuid(ctx, "issue_id")?;
         let user_id = shared::user_id(ctx)?;
 
+        // `IssueReactionViewSet.initial()` raises
+        // `PermissionDenied("You are not allowed to view this issue")`
+        // (`plane/app/views/issue/reaction.py:29-34`), a `{"detail": …}` 403.
         if shared::issue_hidden_from_guest(client, slug, project_id, issue_id, user_id).await? {
-            return Ok(shared::hidden_response());
+            return Err(ViewError::Api(ApiError::PermissionDenied(
+                "You are not allowed to view this issue".to_owned(),
+            )));
         }
 
         let statement = queries::ISSUE_REACTIONS.prepare(client).await?;

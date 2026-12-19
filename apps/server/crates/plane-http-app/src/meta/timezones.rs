@@ -13,7 +13,7 @@
 //!
 //! ## What the view does
 //!
-//! It renders a fixed table of 120 `(label, IANA zone)` pairs, each with the
+//! It renders a fixed table of 125 `(label, IANA zone)` pairs, each with the
 //! zone's **current** UTC offset, sorted by `(offset, label)`.
 //!
 //! The offset formatting is not the obvious one and is ported as it is:
@@ -21,12 +21,9 @@
 //! * `offset` is `int(now.astimezone(tz).strftime("%z"))` — `"-0930"` becomes
 //!   `-930`, so the sort key is *not* minutes and not even monotonic in the
 //!   offset's sign convention. Sorting is `(that integer, label)`.
-//! * `hours_offset = total_seconds // 3600` is Python's **floor** division and
-//!   `minutes_offset = abs(total_seconds % 3600) // 60` uses Python's
-//!   non-negative `%`, so a negative non-whole-hour zone renders the hour one
-//!   step further from zero: `Pacific/Marquesas` (-09:30) is `UTC-10:30`
-//!   (`base.py:186-189`). That is a long-standing upstream quirk; the
-//!   differential test pins it (`-10:30`, not `-09:30`).
+//! * the display offset is the `%z` string sliced as `current_offset[:3]` +
+//!   `:` + `current_offset[3:5]` (`base.py:189-190`), so `Pacific/Marquesas`
+//!   (-0930) is `UTC-09:30` and the sign is right for every zone.
 //! * `now` is `datetime.now()` — a naive local timestamp — and
 //!   `astimezone(tz)` interprets it as local time, so the result is the offset
 //!   **at the current instant**, which is what this port computes from
@@ -210,18 +207,17 @@ fn entry<'a>(now: DateTime<Utc>, label: &'a str, value: &'a str) -> Option<Timez
     // `now.astimezone(tz)`: the offset in effect at this instant.
     let local = now.with_timezone(&tz);
     let total = local.offset().fix().local_minus_utc();
-    // Python: `total_seconds // 3600` (floor) and `abs(total_seconds % 3600) // 60`
-    // (non-negative modulo). `div_euclid`/`rem_euclid` are the same two rules.
-    let hours = total.div_euclid(3600);
-    let minutes = total.rem_euclid(3600) / 60;
-    let signal = if hours >= 0 { '+' } else { '-' };
-    let offset = format!("{signal}{:02}:{minutes:02}", hours.abs());
-    // The sort key comes from `strftime("%z")` — the *true* offset, not the
-    // floored one above: `int("-0930") == -930` for Marquesas, whose display
-    // offset is `UTC-10:30`.
+    // `current_offset = strftime("%z")` ("+HHMM") and
+    // `offset = f"{current_offset[:3]}:{current_offset[3:5]}"`
+    // (`base.py:184-190`): the true offset's sign and hour, not the floored
+    // Python `//` arithmetic.
     let unsigned = total.abs();
-    let sort_key =
-        if total >= 0 { 1 } else { -1 } * ((unsigned / 3600) * 100 + (unsigned % 3600) / 60);
+    let hours = unsigned / 3600;
+    let minutes = (unsigned % 3600) / 60;
+    let signal = if total >= 0 { '+' } else { '-' };
+    let offset = format!("{signal}{hours:02}:{minutes:02}");
+    // `int(current_offset)`: -0930 -> -930.
+    let sort_key = if total >= 0 { 1 } else { -1 } * (hours * 100 + minutes);
     Some(Timezone {
         sort_key,
         utc_offset: format!("UTC{offset}"),
@@ -265,10 +261,15 @@ static LOCATIONS: &[(&str, &str)] = &[
     ("Guadalajara, Mexico City, Monterrey", "America/Mexico_City"),
     ("Tegucigalpa, Honduras", "America/Tegucigalpa"),
     ("Costa Rica", "America/Costa_Rica"),
+    ("Guatemala", "America/Guatemala"),
+    ("San Salvador, El Salvador", "America/El_Salvador"),
+    ("Managua, Nicaragua", "America/Managua"),
+    ("Belize", "America/Belize"),
     ("Eastern Time (US and Canada)", "America/New_York"),
     ("Lima", "America/Lima"),
     ("Bogota", "America/Bogota"),
     ("Quito", "America/Guayaquil"),
+    ("Panama", "America/Panama"),
     ("Chetumal", "America/Cancun"),
     ("Caracas (Old Venezuela Time)", "America/Caracas"),
     ("Atlantic Time (Canada)", "America/Halifax"),
@@ -386,7 +387,7 @@ mod tests {
     /// The golden body was recorded from the real Python algorithm for the same
     /// instant (`datetime(2026, 11, 16, 0, 0, tzinfo=utc)` through the view's own
     /// `timezone_locations`, pytz and `JSONRenderer`), so it also proves that
-    /// chrono-tz and pytz agree on every one of the 120 zones at that instant:
+    /// chrono-tz and pytz agree on every one of the 125 zones at that instant:
     ///
     /// ```sh
     /// apps/api/.venv/bin/python - <<'PY'
@@ -401,12 +402,10 @@ mod tests {
     /// out = []
     /// for label, identifier in pairs:
     ///     tz = pytz.timezone(identifier)
-    ///     aware = now.astimezone(tz)
-    ///     total = int(aware.utcoffset().total_seconds())
-    ///     hours, minutes = total // 3600, abs(total % 3600) // 60
-    ///     offset = f"{'+' if hours >= 0 else '-'}{abs(hours):02}:{minutes:02}"
+    ///     current_offset = now.astimezone(tz).strftime("%z")
+    ///     offset = f"{current_offset[:3]}:{current_offset[3:5]}"
     ///     out.append({
-    ///         "offset": int(aware.strftime("%z")),
+    ///         "offset": int(current_offset),
     ///         "utc_offset": f"UTC{offset}",
     ///         "gmt_offset": f"GMT{offset}",
     ///         "value": identifier,
@@ -434,12 +433,13 @@ mod tests {
     }
 
     #[test]
-    fn the_negative_half_hour_quirk_is_ported() {
-        // `total_seconds // 3600` floors, so -09:30 renders as -10:30. Bugs are
-        // ported, not fixed (RUST_REWRITE.md, "When behaviour looks like a bug").
+    fn negative_half_hour_offsets_keep_their_sign() {
+        // `offset = f"{current_offset[:3]}:{current_offset[3:5]}"`
+        // (`base.py:189-190`): -0930 renders as -09:30, not the old floored
+        // -10:30.
         let marquesas = entry(instant(), "Marquesas Islands", "Pacific/Marquesas").expect("zone");
-        assert_eq!(marquesas.utc_offset, "UTC-10:30");
-        assert_eq!(marquesas.gmt_offset, "GMT-10:30");
+        assert_eq!(marquesas.utc_offset, "UTC-09:30");
+        assert_eq!(marquesas.gmt_offset, "GMT-09:30");
         assert_eq!(marquesas.sort_key, -930);
     }
 
@@ -463,7 +463,7 @@ mod tests {
                 "{value} ({label}) is not in chrono-tz"
             );
         }
-        assert_eq!(LOCATIONS.len(), 120, "base.py:25-173 lists 120 entries");
+        assert_eq!(LOCATIONS.len(), 125, "base.py lists 125 entries");
     }
 
     #[test]

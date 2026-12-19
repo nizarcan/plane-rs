@@ -45,6 +45,7 @@ pub(crate) mod sub_resources;
 /// `allow_triage`, `apply_patch`, `ensure_state_for_save`, `field_order`,
 /// `fk_value`, `strip_html` and the two task publishers.
 pub(crate) mod write_issue;
+pub use write_issue::detach_sub_issues_not_created_by;
 pub mod write_issue_queries;
 pub(crate) mod write_support;
 

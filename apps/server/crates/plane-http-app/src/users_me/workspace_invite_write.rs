@@ -118,6 +118,15 @@ fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
         cache::invalidate_cache(ctx, Some("/api/workspaces/"), false, false, false).await?;
         cache::invalidate_cache(ctx, Some("/api/users/me/workspaces/"), false, true, true).await?;
 
+        // `if not can_claim_invites_by_email(request.user): return 403`
+        // (`invite.py:279-284`).
+        if !super::support::can_claim_invites_by_email(ctx) {
+            return Ok(crate::write::error_body(
+                403,
+                "Verify your email to accept workspace invitations",
+            ));
+        }
+
         let user = ctx
             .user
             .user()

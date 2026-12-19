@@ -101,6 +101,11 @@ impl From<tokio_postgres::Error> for SaveError {
 pub struct SessionStore {
     key: Option<String>,
     cache: Option<Json>,
+    /// `SessionMiddleware.process_request` on an `instances` path: a session
+    /// loaded from `admin-session-id` is only honored when it carries
+    /// [`crate::login::ADMIN_SESSION_KEY`]; otherwise it is discarded as a
+    /// keyless empty store (`middleware/session.py:27-34`).
+    require_admin_key: bool,
     /// `request.session.accessed`.
     pub accessed: bool,
     /// `request.session.modified`.
@@ -111,9 +116,20 @@ impl SessionStore {
     /// `SessionStore(session_key)`: `_set_session_key` validates the key
     /// (`base.py:178-198`).
     pub fn new(session_key: Option<String>) -> Self {
+        Self::new_scoped(session_key, false)
+    }
+
+    /// `SessionStore(session_key)` for an `instances` path: loading a row
+    /// without a truthy [`crate::login::ADMIN_SESSION_KEY`] discards it.
+    pub fn new_admin(session_key: Option<String>) -> Self {
+        Self::new_scoped(session_key, true)
+    }
+
+    fn new_scoped(session_key: Option<String>, require_admin_key: bool) -> Self {
         Self {
             key: session_key.filter(|key| !key.is_empty() && key.chars().count() >= 8),
             cache: None,
+            require_admin_key,
             accessed: false,
             modified: false,
         }
@@ -173,7 +189,16 @@ impl SessionStore {
             }
             Some(row) => {
                 let session_data: String = row.get(0);
-                self.cache = Some(self.decode(&session_data, secret_key));
+                let decoded = self.decode(&session_data, secret_key);
+                // The admin cookie name alone proves nothing: an app session's
+                // key sent as the admin cookie must be treated as signed out
+                // (`middleware/session.py:27-34`).
+                if self.require_admin_key && !has_admin_marker(&decoded) {
+                    self.key = None;
+                    self.cache = Some(Json::empty_object());
+                    return Ok(());
+                }
+                self.cache = Some(decoded);
             }
         }
         Ok(())
@@ -611,6 +636,12 @@ impl SessionSlot {
         Self::new(SessionStore::new(session_key))
     }
 
+    /// Build the layer-3 store for an `instances` path: the store only honors
+    /// the admin cookie's session when it carries `_plane_god_mode`.
+    pub fn from_admin_cookie(session_key: Option<String>) -> Self {
+        Self::new(SessionStore::new_admin(session_key))
+    }
+
     /// Lock the store. Callers must not hold the guard longer than the work
     /// they need it for; the response phase waits for it.
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, SessionStore> {
@@ -701,6 +732,13 @@ fn parse_python_datetime(text: &str) -> Result<DateTime<Utc>, AuthError> {
     Err(AuthError::Database(format!(
         "invalid _session_expiry {text:?}"
     )))
+}
+
+/// `if session_key and not session.get(ADMIN_SESSION_KEY)` truthiness
+/// (`middleware/session.py:27-34`).
+fn has_admin_marker(data: &Json) -> bool {
+    data.get(crate::login::ADMIN_SESSION_KEY)
+        .is_some_and(Json::is_truthy)
 }
 
 /// `delta.days * 86400 + delta.seconds`, which floors a negative delta rather
@@ -826,6 +864,28 @@ mod tests {
         assert!(!store.is_empty());
         let keyed = SessionStore::new(Some("12345678".into()));
         assert!(!keyed.is_empty());
+    }
+
+    #[test]
+    fn an_admin_store_requires_the_god_mode_marker() {
+        assert!(has_admin_marker(&Json::Object(vec![(
+            crate::login::ADMIN_SESSION_KEY.to_string(),
+            Json::Bool(true),
+        )])));
+        // Absent or falsy marker: an app session sent under the admin cookie
+        // name is signed out.
+        assert!(!has_admin_marker(&Json::empty_object()));
+        assert!(!has_admin_marker(&Json::Object(vec![(
+            crate::login::ADMIN_SESSION_KEY.to_string(),
+            Json::Bool(false),
+        )])));
+        assert!(!has_admin_marker(&Json::Object(vec![(
+            crate::login::ADMIN_SESSION_KEY.to_string(),
+            Json::Int(0),
+        )])));
+        let admin = SessionStore::new_admin(Some("a".repeat(128)));
+        assert!(admin.session_key().is_some());
+        assert!(SessionStore::new_admin(None).is_empty());
     }
 
     #[test]

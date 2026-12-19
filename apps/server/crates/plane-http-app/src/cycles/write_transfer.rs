@@ -10,8 +10,8 @@
 //!
 //! 1. `new_cycle_id = request.data.get("new_cycle_id", False)`; a falsy value
 //!    is `400 {"error": "New Cycle Id is required"}`.
-//! 2. `new_cycle` lookup; **no `None` check** — an unknown id reaches
-//!    `new_cycle.end_date` (`:61`) and is an `AttributeError` → family 500.
+//! 2. `new_cycle` lookup; an unknown id is `400 {"error": "Target cycle not
+//!    found"}` (`cycle_transfer_issues.py:57-65`).
 //! 3. A destination whose `end_date` is in the past is
 //!    `400 {"error": "The cycle where the issues are transferred is already
 //!    completed"}`.
@@ -91,17 +91,15 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             RawField::Other(value) => return non_string_id(value),
         };
 
-        // `new_cycle = Cycle.objects.filter(...).first()` — no None check
-        // (`cycle_transfer_issues.py:58-65`).
+        // `new_cycle = Cycle.objects.filter(...).first()`; `None` is the
+        // `{"success": False, "error": "Target cycle not found"}` result the
+        // view turns into a 400 (`cycle_transfer_issues.py:57-65`).
         let statement = queries_write::NEW_CYCLE.prepare(client).await?;
         let Some(new_cycle) = client
             .query_opt(&statement, &[&slug, &project_id, &new_cycle_id])
             .await?
         else {
-            // `new_cycle.end_date` on `None` is an `AttributeError`.
-            return Err(ViewError::Unknown(
-                "AttributeError: 'NoneType' object has no attribute 'end_date'".to_owned(),
-            ));
+            return Ok(error_body(400, "Target cycle not found"));
         };
         let new_end: Option<chrono::DateTime<chrono::Utc>> = new_cycle.get(1);
         if new_end.is_some_and(|end| end < now) {

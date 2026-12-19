@@ -20,22 +20,36 @@ use plane_db::Query;
 use plane_db::plane_query;
 
 plane_query! {
-    /// `Issue.issue_objects.filter(pk=issue_id).first()`
-    /// (`plane/app/views/search/issue.py:43`, `:53`, `:72`).
+    /// `Issue.issue_objects.filter(visible_issue_q(user), pk=issue_id,
+    /// workspace__slug=slug).first()` (`plane/app/views/search/issue.py:22-29`,
+    /// `:43,53,72`). The lookup is scoped to the URL workspace and to the
+    /// caller's visible work items.
     ///
-    /// `issue_objects` (`plane/db/models/issue.py:92-101`) excludes triage
-    /// states, archived issues, issues of archived projects and drafts; the
-    /// lookup itself is **not** scoped to the URL workspace or project.
+    /// Bind order: `$1` issue id, `$2` user id, `$3` workspace slug.
     ISSUE_PARENT_BY_PK = "search_issue_parent_by_pk",
     "SELECT i.id, i.parent_id \
      FROM issues i \
      LEFT OUTER JOIN states s ON i.state_id = s.id \
      INNER JOIN projects p ON i.project_id = p.id \
+     INNER JOIN workspaces w ON i.workspace_id = w.id \
      WHERE i.deleted_at IS NULL \
        AND NOT (s.\"group\" = 'triage' AND s.\"group\" IS NOT NULL) \
        AND NOT (i.archived_at IS NOT NULL) \
        AND NOT (p.archived_at IS NOT NULL) \
        AND NOT (i.is_draft) \
+       AND w.slug = $3 \
+       AND EXISTS (SELECT 1 FROM issues vi WHERE vi.id = i.id AND vi.deleted_at IS NULL \
+         AND (EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = vi.project_id \
+                       AND pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL \
+                       AND pm.role > 5) \
+           OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id \
+                      WHERE pm.project_id = vi.project_id AND pm.member_id = $2 \
+                        AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 \
+                        AND vp.guest_view_all_features) \
+           OR EXISTS (SELECT 1 FROM project_members pm JOIN projects vp ON vp.id = pm.project_id \
+                      WHERE pm.project_id = vi.project_id AND pm.member_id = $2 \
+                        AND pm.is_active AND pm.deleted_at IS NULL AND pm.role = 5 \
+                        AND NOT vp.guest_view_all_features AND vi.created_by_id = $2))) \
        AND i.id = $1 \
      LIMIT 1",
     [("id", Uuid), ("parent_id", Uuid)]

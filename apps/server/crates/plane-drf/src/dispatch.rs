@@ -461,6 +461,7 @@ impl Runtime {
                 user: &auth.user,
                 headers: &request.ctx.headers,
                 remote_addr: remote.as_deref(),
+                method: method.clone(),
                 asset_id: request.kwarg("asset_id"),
                 scope_override: None,
             };

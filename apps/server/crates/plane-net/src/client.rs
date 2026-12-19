@@ -48,6 +48,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use reqwest::Method;
@@ -144,6 +145,69 @@ impl PinnedResponse {
             Some(encoding) => decode_with(&encoding, &self.body)
                 .unwrap_or_else(|| String::from_utf8_lossy(&self.body).into_owned()),
             None => String::from_utf8_lossy(&self.body).into_owned(),
+        }
+    }
+}
+
+/// A response whose body has not been read yet (`stream=True` in Python).
+///
+/// The body is read through [`PinnedStreamResponse::read_capped_body`], which
+/// is the Rust equivalent of `plane.utils.url_security.read_capped_body`:
+/// `plane/bgtasks/webhook_task.py:85-86,337-339` and
+/// `plane/bgtasks/work_item_link_task.py:77-81,135-138,235-238`.
+pub struct PinnedStreamResponse {
+    pub status: u16,
+    pub headers: HeaderList,
+    /// The URL of this response: the request URL for `fetch_once_stream`,
+    /// the last hop for `fetch_stream`.
+    pub url: String,
+    response: reqwest::Response,
+    /// Keeps the per-hop client's connection pool alive until the body is read.
+    _client: Client,
+}
+
+impl PinnedStreamResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+
+    fn is_redirect(&self) -> bool {
+        matches!(self.status, 301 | 302 | 303 | 307 | 308)
+    }
+
+    fn location(&self) -> Option<&str> {
+        self.headers.get("Location")
+    }
+
+    /// `plane.utils.url_security.read_capped_body(response, max_bytes,
+    /// max_seconds)` (`url_security.py:274-296`).
+    ///
+    /// Reads the body incrementally and closes the response (by dropping
+    /// `self`), stopping once more than `max_bytes` has arrived or the
+    /// deadline passes. Returns `(content, truncated)`; `content` is at most
+    /// `max_bytes` long.
+    pub async fn read_capped_body(
+        mut self,
+        max_bytes: usize,
+        max_seconds: Duration,
+    ) -> Result<(Vec<u8>, bool), FetchError> {
+        let deadline = tokio::time::Instant::now() + max_seconds;
+        let mut content: Vec<u8> = Vec::new();
+        loop {
+            let chunk = match tokio::time::timeout_at(deadline, self.response.chunk()).await {
+                // Unlike Python's between-chunks check, waiting for the next
+                // chunk also stops at the deadline so a server dripping bytes
+                // cannot hold the task past its cap.
+                Err(_) => return Ok((content, true)),
+                Ok(Err(error)) => return Err(FetchError::Transport(error)),
+                Ok(Ok(None)) => return Ok((content, false)),
+                Ok(Ok(Some(chunk))) => chunk,
+            };
+            content.extend_from_slice(&chunk);
+            if content.len() > max_bytes || tokio::time::Instant::now() > deadline {
+                content.truncate(max_bytes);
+                return Ok((content, true));
+            }
         }
     }
 }
@@ -346,6 +410,95 @@ impl HttpEngine {
         }
     }
 
+    /// `pinned_fetch(..., stream=True)`: one hop, body left unread.
+    pub async fn fetch_once_stream(
+        &self,
+        preset: &Preset,
+        method: Method,
+        policy: &SsrfPolicy,
+        url: &str,
+        request: &OutboundRequest,
+    ) -> Result<PinnedStreamResponse, FetchError> {
+        self.request_hop_stream(preset, method, policy, url, request)
+            .await
+    }
+
+    /// `pinned_fetch_following_redirects(..., stream=True)` (or
+    /// `pinned_fetch(..., stream=True)` when the preset does not follow).
+    pub async fn fetch_stream(
+        &self,
+        preset: &Preset,
+        method: Method,
+        policy: &SsrfPolicy,
+        url: &str,
+        request: &OutboundRequest,
+    ) -> Result<(PinnedStreamResponse, String), FetchError> {
+        let max_redirects = preset.max_redirects.unwrap_or(0);
+        let mut current = url.to_string();
+        let mut redirects: u32 = 0;
+        loop {
+            if !preset.follows_redirects() {
+                let response = self
+                    .request_hop_stream(preset, method.clone(), policy, &current, request)
+                    .await?;
+                return Ok((response, current));
+            }
+            let response = self
+                .request_hop_stream(preset, method.clone(), policy, &current, request)
+                .await?;
+            if !response.is_redirect() {
+                return Ok((response, current));
+            }
+            let Some(location) = response.location().map(str::to_owned) else {
+                return Ok((response, current));
+            };
+            if redirects >= max_redirects {
+                return Err(FetchError::TooManyRedirects {
+                    max_redirects,
+                    url: url.to_string(),
+                });
+            }
+            redirects += 1;
+            drop(response);
+            current = pyurl::urljoin(&current, &location)?;
+        }
+    }
+
+    async fn request_hop_stream(
+        &self,
+        preset: &Preset,
+        method: Method,
+        policy: &SsrfPolicy,
+        url: &str,
+        request: &OutboundRequest,
+    ) -> Result<PinnedStreamResponse, FetchError> {
+        if !preset.ssrf {
+            let client = self.build_client(preset, None)?;
+            return send_stream(&client, method, url, preset, request, url).await;
+        }
+
+        let hop = validate_hop(self.resolver.as_ref(), url, policy).await?;
+        let mut last_transport: Option<FetchError> = None;
+        for address in &hop.addresses {
+            match self
+                .send_pinned_stream(preset, method.clone(), url, &hop, *address, request)
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) if error.is_request_exception() => {
+                    last_transport = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_transport.unwrap_or_else(|| {
+            FetchError::value(format!(
+                "No reachable address for host: {}",
+                hop.target.hostname
+            ))
+        }))
+    }
+
     async fn request_hop(
         &self,
         preset: &Preset,
@@ -401,6 +554,28 @@ impl HttpEngine {
         let pin = PinnedDns::new(host_key, SocketAddr::new(address, target.port));
         let client = self.build_client(preset, Some(pin))?;
         send(&client, method, url, preset, request, request_url.as_ref()).await
+    }
+
+    async fn send_pinned_stream(
+        &self,
+        preset: &Preset,
+        method: Method,
+        url: &str,
+        hop: &ValidatedHop,
+        address: std::net::IpAddr,
+        request: &OutboundRequest,
+    ) -> Result<PinnedStreamResponse, FetchError> {
+        let target: &Target = &hop.target;
+        let request_url = Url::parse(&target.request_url()).map_err(|error| {
+            FetchError::Preparation(format!("invalid URL after validation: {error}"))
+        })?;
+        let host_key = request_url
+            .host_str()
+            .ok_or_else(|| FetchError::Preparation("validated URL has no host".to_string()))?
+            .to_ascii_lowercase();
+        let pin = PinnedDns::new(host_key, SocketAddr::new(address, target.port));
+        let client = self.build_client(preset, Some(pin))?;
+        send_stream(&client, method, url, preset, request, request_url.as_ref()).await
     }
 
     fn build_client(&self, preset: &Preset, pin: Option<PinnedDns>) -> Result<Client, FetchError> {
@@ -459,14 +634,14 @@ impl reqwest::dns::Resolve for PinnedDns {
     }
 }
 
-async fn send(
+async fn send_request(
     client: &Client,
     method: Method,
     requested_url: &str,
     preset: &Preset,
     request: &OutboundRequest,
     url: &str,
-) -> Result<PinnedResponse, FetchError> {
+) -> Result<reqwest::Response, FetchError> {
     let mut builder = client.request(method, url);
     for (name, value) in default_headers(preset) {
         builder = builder.header(name, header_value(&value)?);
@@ -494,7 +669,18 @@ async fn send(
     if let Some(body) = &request.body {
         builder = builder.body(body.clone());
     }
-    let response = builder.send().await.map_err(FetchError::Transport)?;
+    builder.send().await.map_err(FetchError::Transport)
+}
+
+async fn send(
+    client: &Client,
+    method: Method,
+    requested_url: &str,
+    preset: &Preset,
+    request: &OutboundRequest,
+    url: &str,
+) -> Result<PinnedResponse, FetchError> {
+    let response = send_request(client, method, requested_url, preset, request, url).await?;
     let status = response.status().as_u16();
     let headers = HeaderList::from_map(response.headers());
     let limit = request.max_body_bytes.or(preset.max_body_bytes);
@@ -504,6 +690,26 @@ async fn send(
         headers,
         url: url.to_string(),
         body,
+    })
+}
+
+async fn send_stream(
+    client: &Client,
+    method: Method,
+    requested_url: &str,
+    preset: &Preset,
+    request: &OutboundRequest,
+    url: &str,
+) -> Result<PinnedStreamResponse, FetchError> {
+    let response = send_request(client, method, requested_url, preset, request, url).await?;
+    let status = response.status().as_u16();
+    let headers = HeaderList::from_map(response.headers());
+    Ok(PinnedStreamResponse {
+        status,
+        headers,
+        url: url.to_string(),
+        response,
+        _client: client.clone(),
     })
 }
 
@@ -731,6 +937,144 @@ mod tests {
             assert!(lower.contains("\r\nuser-agent: override/1.0\r\n"), "{head}");
             assert_eq!(lower.matches("\r\ncontent-type:").count(), 1, "{head}");
             assert!(lower.contains("\r\ncontent-type: text/plain\r\n"), "{head}");
+        });
+    }
+
+    /// `read_capped_body` stops once the body exceeds `max_bytes`, returns the
+    /// prefix, and marks the body truncated (`url_security.py:274-296`).
+    #[test]
+    fn streaming_capped_body_stops_at_the_byte_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let body = vec![b'x'; 4096];
+            let served = body.clone();
+            let stub = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await.expect("accept");
+                    let mut request = [0u8; 1024];
+                    let mut seen = Vec::new();
+                    while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let read = socket.read(&mut request).await.expect("read");
+                        if read == 0 {
+                            break;
+                        }
+                        seen.extend_from_slice(&request[..read]);
+                    }
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        served.len()
+                    );
+                    socket.write_all(head.as_bytes()).await.expect("headers");
+                    let _ = socket.write_all(&served).await;
+                    let _ = socket.shutdown().await;
+                }
+            });
+            let url = format!("http://127.0.0.1:{port}/body");
+            let engine = HttpEngine::system();
+            let request = OutboundRequest::new();
+            let (response, _) = engine
+                .fetch_stream(
+                    &crate::preset::UNSPLASH,
+                    Method::GET,
+                    &SsrfPolicy::strict(),
+                    &url,
+                    &request,
+                )
+                .await
+                .expect("streaming fetch");
+            assert_eq!(response.status, 200);
+            let (content, truncated) = response
+                .read_capped_body(100, Duration::from_secs(10))
+                .await
+                .expect("capped body");
+            assert_eq!(content.len(), 100);
+            assert!(content.iter().all(|byte| *byte == b'x'));
+            assert!(truncated);
+
+            let (response, _) = engine
+                .fetch_stream(
+                    &crate::preset::UNSPLASH,
+                    Method::GET,
+                    &SsrfPolicy::strict(),
+                    &url,
+                    &request,
+                )
+                .await
+                .expect("streaming fetch");
+            let (content, truncated) = response
+                .read_capped_body(8192, Duration::from_secs(10))
+                .await
+                .expect("uncapped body");
+            assert_eq!(content.len(), 4096);
+            assert!(!truncated);
+            stub.await.expect("stub");
+        });
+    }
+
+    /// The wall-clock cap returns the partial body with `truncated = true`
+    /// even when the remote server drips bytes slowly.
+    #[test]
+    fn streaming_capped_body_stops_across_chunks_after_the_time_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let stub = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = [0u8; 1024];
+                let mut seen = Vec::new();
+                while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = socket.read(&mut request).await.expect("read");
+                    if read == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&request[..read]);
+                }
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\nfirst",
+                    )
+                    .await
+                    .expect("headers");
+                let _ = socket.flush().await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+            let url = format!("http://127.0.0.1:{port}/slow");
+            let engine = HttpEngine::system();
+            let request = OutboundRequest::new();
+            let (response, _) = engine
+                .fetch_stream(
+                    &crate::preset::UNSPLASH,
+                    Method::GET,
+                    &SsrfPolicy::strict(),
+                    &url,
+                    &request,
+                )
+                .await
+                .expect("streaming fetch");
+            let (content, truncated) = response
+                .read_capped_body(1_000_000, Duration::from_millis(100))
+                .await
+                .expect("capped body");
+            assert_eq!(content, b"first");
+            assert!(truncated);
+            stub.abort();
         });
     }
 }

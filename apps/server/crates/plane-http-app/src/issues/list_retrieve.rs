@@ -736,13 +736,15 @@ fn by_identifier<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
         let user = user_id(ctx)?;
         let client = client(ctx)?;
 
-        // `Project.objects.get(identifier__iexact=…, workspace__slug=…)`.
+        // Resolve the project through the caller's active membership so a
+        // missing and a non-member project are indistinguishable (404)
+        // (`plane/app/views/issue/base.py:1226-1233`).
         let statement = client
             .prepare_cached(IDENTIFIER_PROJECT.sql)
             .await
             .map_err(ViewError::from)?;
         let Some(row) = client
-            .query_opt(&statement, &[&project_identifier, &slug])
+            .query_opt(&statement, &[&project_identifier, &slug, &user])
             .await
             .map_err(ViewError::from)?
         else {
@@ -750,10 +752,6 @@ fn by_identifier<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
         };
         let project_id: Uuid = row.get(0);
         let guest_view_all_features: bool = row.get(1);
-
-        if !super::list_common::is_project_member(client, slug, project_id, user).await? {
-            return Ok(error_body(403, "You are not allowed to view this issue"));
-        }
 
         let annotations = annotations_without_group_by();
         let sql = format!(
@@ -826,13 +824,18 @@ fn annotations_without_group_by() -> String {
 
 plane_query! {
     /// `Project.objects.get(identifier__iexact=project_identifier,
-    /// workspace__slug=slug)` (`plane/app/views/issue/base.py:1123`).
+    /// workspace__slug=slug, project_projectmember__member=request.user,
+    /// project_projectmember__is_active=True)`
+    /// (`plane/app/views/issue/base.py:1226-1231`).
+    ///
+    /// Bind order: `$1` identifier, `$2` workspace slug, `$3` user id.
     IDENTIFIER_PROJECT = "list_identifier_project",
     "SELECT projects.id, projects.guest_view_all_features \
      FROM projects \
      INNER JOIN workspaces ON projects.workspace_id = workspaces.id \
+     INNER JOIN project_members pm ON projects.id = pm.project_id \
      WHERE UPPER(projects.identifier::text) = UPPER($1) AND workspaces.slug = $2 \
-       AND projects.deleted_at IS NULL",
+       AND projects.deleted_at IS NULL AND pm.member_id = $3 AND pm.is_active",
     [("id", Uuid), ("guest_view_all_features", Bool)]
 }
 

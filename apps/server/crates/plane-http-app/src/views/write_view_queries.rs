@@ -66,12 +66,9 @@ plane_query! {
 }
 
 plane_query! {
-    /// `IssueView.objects.select_for_update().get(pk=pk, workspace__slug=slug)`
-    /// (`base.py:96`, `:388`). The default manager's `deleted_at IS NULL`
-    /// applies, the join to `workspaces` carries the slug (and is **not**
-    /// scoped by `project__isnull` — a project view is patchable through the
-    /// workspace route), and `FOR UPDATE` locks the joined rows as Django's
-    /// query does.
+    /// `IssueView.objects.select_for_update().get(pk=pk, workspace__slug=slug,
+    /// project__isnull=True)` (`base.py:96`): a workspace view only, so a
+    /// project view is not patchable through the workspace route.
     ///
     /// Bind order: `$1` view id, `$2` slug.
     VIEW_PATCH_ROW = "views_write_patch_row",
@@ -83,6 +80,7 @@ plane_query! {
      FROM issue_views iv \
      INNER JOIN workspaces w ON iv.workspace_id = w.id \
      WHERE iv.deleted_at IS NULL AND iv.id = $1 AND w.slug = $2 \
+       AND iv.project_id IS NULL \
      LIMIT 1 FOR UPDATE",
     [
         ("id", Uuid),
@@ -188,15 +186,16 @@ plane_query! {
 }
 
 plane_query! {
-    /// `IssueView.objects.get(pk=pk, workspace__slug=slug)` for
-    /// `WorkspaceViewViewSet.destroy` (`base.py:151`): no `project__isnull`
-    /// predicate, so a project view is destroyable through `/views/{pk}/`.
+    /// `IssueView.objects.get(pk=pk, workspace__slug=slug, project__isnull=True)`
+    /// for `WorkspaceViewViewSet.destroy` (`base.py:151`): a project view is not
+    /// destroyable through `/views/{pk}/`.
     ///
     /// Bind order: `$1` view id, `$2` slug.
     VIEW_DESTROY_WORKSPACE_LOOKUP = "views_write_destroy_workspace_lookup",
     "SELECT iv.owned_by_id, iv.filters FROM issue_views iv \
      INNER JOIN workspaces w ON iv.workspace_id = w.id \
-     WHERE iv.deleted_at IS NULL AND iv.id = $1 AND w.slug = $2 LIMIT 1",
+     WHERE iv.deleted_at IS NULL AND iv.id = $1 AND w.slug = $2 \
+       AND iv.project_id IS NULL LIMIT 1",
     [("owned_by_id", Uuid), ("filters", Jsonb)]
 }
 

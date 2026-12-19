@@ -1,6 +1,6 @@
 {
   "generated_by": "apps/server/tools/mail/email_message_corpus.py",
-  "django_version": "5.2.17",
+  "django_version": "5.2.20",
   "default_from_email": "webmaster@localhost",
   "default_charset": "utf-8",
   "configuration": {

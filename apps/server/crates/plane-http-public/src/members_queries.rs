@@ -108,9 +108,10 @@ plane_query! {
     /// `User.objects.filter(id__in=project_members)` (`member.py:143-149`).
     ///
     /// The inner queryset is `ProjectMember.objects.filter(project_id=…,
-    /// workspace__slug=…).values_list("member_id", flat=True)` — the manager's
-    /// soft-delete predicate applies, `is_active` does not. `users` has no
-    /// `deleted_at`; its default ordering is `-created_at`.
+    /// workspace__slug=…, is_active=True).values_list("member_id", flat=True)`
+    /// — the manager's soft-delete predicate applies, and inactive project
+    /// members are excluded. `users` has no `deleted_at`; its default ordering
+    /// is `-created_at`.
     PROJECT_MEMBER_USERS = "v1_members_project_member_users",
     "SELECT u.id, u.first_name, u.last_name, u.email, u.avatar, \
      u.avatar_asset_id, u.display_name \
@@ -119,6 +120,7 @@ plane_query! {
        SELECT pm.member_id FROM project_members pm \
        INNER JOIN workspaces w ON w.id = pm.workspace_id \
        WHERE pm.deleted_at IS NULL AND pm.project_id = $1 AND w.slug = $2 \
+         AND pm.is_active \
      ) \
      ORDER BY u.created_at DESC",
     [
@@ -326,6 +328,20 @@ plane_query! {
     []
 }
 
+plane_query! {
+    /// `WorkspaceMember.objects.filter(workspace__slug=slug, member=user,
+    /// is_active=True, role__gt=ROLE.GUEST.value).exists()`
+    /// (`plane/api/serializers/user.py:13-19`): `is_workspace_guest` is its
+    /// negation. Guests — and non-members — do not see other users' email
+    /// addresses.
+    WORKSPACE_MEMBER_CAN_SEE_EMAILS = "v1_common_workspace_member_can_see_emails",
+    "SELECT EXISTS (SELECT 1 FROM workspace_members wm \
+       INNER JOIN workspaces w ON w.id = wm.workspace_id \
+       WHERE wm.deleted_at IS NULL AND wm.is_active \
+         AND w.slug = $1 AND wm.member_id = $2 AND wm.role > 5) AS \"can_see\"",
+    [("can_see", Bool)]
+}
+
 /// Every catalogued statement of this route family, in declaration order.
 pub static ALL_QUERIES: &[&Query] = &[
     &WORKSPACE_EXISTS,
@@ -346,6 +362,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &PROJECT_USER_PROPERTY_INSERT,
     &PROJECT_MEMBER_UPDATE,
     &PROJECT_MEMBER_SET_INACTIVE,
+    &WORKSPACE_MEMBER_CAN_SEE_EMAILS,
 ];
 
 #[cfg(test)]

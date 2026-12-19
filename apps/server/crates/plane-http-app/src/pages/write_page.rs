@@ -94,6 +94,19 @@ use crate::pages::write_page_queries as queries;
 use crate::write::generated::{page_detail_serializer, page_serializer};
 use crate::write::{self, Serializer};
 
+/// `ValidationError({"description_html": "MSG"})` raised from
+/// `PageSerializer.create` (`serializers/page.py:86-92`): unlike a field
+/// hook's serializer error, DRF's exception handler renders the detail value
+/// as a scalar string, not a one-element list.
+fn scalar_field_error(field: &str, message: &str) -> ViewResponse {
+    ViewResponse::raw(
+        400,
+        APPLICATION_JSON,
+        plane_query::json::Json::object(vec![(field, plane_query::json::Json::string(message))])
+            .to_drf(),
+    )
+}
+
 /// `PageLabel.objects.bulk_create(..., batch_size=10)` (`serializers/page.py:104`).
 const LABEL_BATCH_SIZE: usize = 10;
 
@@ -156,6 +169,32 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             Err(errors) => return Ok(errors.into_response()),
         };
 
+        // `PageSerializer.create` (`serializers/page.py:82-99`): the description
+        // comes straight from the request and is validated before the project
+        // read. A non-string is DRF's `{"description_html": "Not a valid string."}`;
+        // an invalid/size-rejected HTML is the validation error message.
+        let data = ctx.data()?;
+        let description_html_raw = match raw(data, "description_html") {
+            None => "<p></p>".to_owned(),
+            Some(Raw::Text(text)) => text.to_owned(),
+            Some(Raw::Json(PyJson::Str(value))) => value
+                .as_str()
+                .ok_or_else(|| ViewError::Unknown("non-UTF-8 description_html".to_owned()))?
+                .to_owned(),
+            Some(Raw::Json(_)) => {
+                return Ok(scalar_field_error(
+                    "description_html",
+                    "Not a valid string.",
+                ));
+            }
+        };
+        let description_html =
+            match crate::write::description::validate_html_reason(&description_html_raw) {
+                Ok(None) => description_html_raw.clone(),
+                Ok(Some(clean)) => clean,
+                Err(message) => return Ok(scalar_field_error("description_html", message)),
+            };
+
         // `PageSerializer.create` (`serializers/page.py:61-70`):
         // `labels = validated_data.pop("labels", None)` is the only pop; the
         // project read follows the validation and precedes everything else.
@@ -191,7 +230,6 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
 
         // The view hands the three description columns over raw
         // (`page/base.py:151-153`).
-        let data = ctx.data()?;
         // A non-NULL `description_binary` is a 500: psycopg's `bytea` dumper
         // refuses anything but bytes (`escape_bytea` raises
         // `TypeError: bytes or buffer expected`), and the view passes the raw
@@ -208,32 +246,14 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         let description_json = match raw(data, "description_json") {
             None => JsonText::new("{}"),
             // `JSONField.get_prep_value(None)` returns SQL NULL, which the
-            // `NOT NULL` column rejects: the same `IntegrityError` body as
-            // `description_html: null`, before the INSERT.
+            // `NOT NULL` column rejects: the same `IntegrityError` body as a
+            // null description, before the INSERT.
             Some(Raw::Json(PyJson::Null)) => {
                 return Ok(write::error_body(400, "The payload is not valid"));
             }
             Some(Raw::Json(value)) => JsonText::from_json(value).map_err(ViewError::from)?,
             Some(Raw::Text(text)) => {
                 JsonText::from_json(&PyJson::Str(PyStr::new(text))).map_err(ViewError::from)?
-            }
-        };
-        let description_html = match raw(data, "description_html") {
-            None => "<p></p>".to_owned(),
-            Some(Raw::Json(PyJson::Null)) => {
-                // `IntegrityError` on the `NOT NULL` column; nothing has been
-                // written yet (`plane/app/views/base.py:209-213`).
-                return Ok(write::error_body(400, "The payload is not valid"));
-            }
-            Some(Raw::Json(PyJson::Str(value))) => value
-                .as_str()
-                .ok_or_else(|| ViewError::Unknown("non-UTF-8 description_html".to_owned()))?
-                .to_owned(),
-            Some(Raw::Text(text)) => text.to_owned(),
-            Some(other) => {
-                return Err(ViewError::Unknown(format!(
-                    "DataError: description_html is not text: {other:?}"
-                )));
             }
         };
         let description_stripped = hooks::page::before_save(Some(&description_html));
@@ -264,9 +284,8 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             owned_by_id: params.user_id,
             access: values.integer("access").unwrap_or(0) as i16,
             color: values.text("color").unwrap_or_default().to_owned(),
-            parent_id: values.uuid("parent"),
-            archived_at: values.date("archived_at"),
-            is_locked: values.bool("is_locked").unwrap_or(false),
+            archived_at: None,
+            is_locked: false,
             view_props: values
                 .json("view_props")
                 .cloned()
@@ -329,32 +348,29 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
             return Ok(write::error_body(400, "Page is locked"));
         }
 
-        // `parent = request.data.get("parent", None); if parent: Page.objects
-        // .get(pk=parent, …)` (`:182-189`). A miss is the same 400 as a missing
-        // page; an unparsable value is Django's `ValidationError`.
-        let data = ctx.data()?;
-        let parent = raw(data, "parent");
-        if let Some(parent) = parent.filter(|value| value.truthy()) {
-            let parent_id = match python_uuid(parent) {
-                Some(parent_id) => parent_id,
-                None => return Err(ViewError::Validation),
-            };
-            if load_page(client, &params, parent_id).await?.is_none() {
-                return Ok(write::error_body(400, NOT_OWNER));
-            }
-        }
-
         // `page.access != request.data.get("access", page.access)`
         // (`:192-196`).
+        let data = ctx.data()?;
         if access_changed(raw(data, "access"), page.access) && page.owned_by_id != params.user_id {
             return Ok(write::error_body(400, NOT_OWNER));
         }
 
         // `PageDetailSerializer(page, data=request.data, partial=True)`
-        // (`:198`): every field of `PageDetailSerializer`, `description_html`
-        // included — which is **not** sanitised on this route.
+        // (`:198`): `validate_description_html` sanitises the value and rejects
+        // an over-limit string with the validator's message (`serializers/page.py:156-160`).
         let mut serializer = Serializer::new(ctx, true)?;
         page_detail_serializer::validate(&mut serializer, client).await?;
+        let mut sanitized_description_html: Option<String> = None;
+        if let Some(crate::write::Value::Text(text)) = serializer.value("description_html") {
+            match crate::write::description::validate_html_reason(text) {
+                Ok(None) => sanitized_description_html = Some(text.clone()),
+                Ok(Some(clean)) => sanitized_description_html = Some(clean),
+                Err(message) => serializer.push_error(
+                    "description_html",
+                    crate::write::Detail::new(message, "invalid"),
+                ),
+            }
+        }
         let values = match serializer.finish() {
             Ok(values) => values,
             Err(errors) => return Ok(errors.into_response()),
@@ -377,6 +393,9 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         // `ModelSerializer.update`: one `setattr` per key in field order, then a
         // full `instance.save()` (H26, H01 and `auto_now`).
         apply(&mut page, &values);
+        if let Some(html) = sanitized_description_html {
+            page.description_html = html;
+        }
         page.updated_by_id = Some(params.user_id);
         page.updated_at = write::now();
         page.description_stripped = hooks::page::before_save(Some(&page.description_html));
@@ -434,16 +453,6 @@ pub fn destroy<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
                 "Only admin or owner can delete the page",
             ));
         }
-
-        // `Page.objects.filter(parent_id=…, …).update(parent=None)` (`:392-397`).
-        let statement = client
-            .prepare_cached(queries::PAGE_CHILDREN_DETACH.sql)
-            .await
-            .map_err(ViewError::from)?;
-        client
-            .execute(&statement, &[&page_id, &params.project_id, &params.slug])
-            .await
-            .map_err(ViewError::from)?;
 
         // `page.delete()` → H03 (`plane/db/mixins.py:72-78`): deleted_at and
         // updated_at, H26 re-derives description_stripped, H01 sets updated_by,
@@ -530,14 +539,12 @@ pub fn archive<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, V
             .await
             .map_err(ViewError::from)?;
 
-        // `unarchive_archive_page_and_descendants(page_id, datetime.now())`
-        // (`:330`): a naive datetime narrowed by `DateField.to_python`.
-        // Django sets the process timezone to `TIME_ZONE` ("UTC") when the
-        // settings load (`django/conf/__init__.py`), so `datetime.now()` here
-        // is UTC, not the host's local zone.
+        // `Page.objects.filter(pk=page_id).update(archived_at=datetime.now())`
+        // (`:315`): the single page only; a naive UTC datetime narrowed by
+        // `DateField.to_python` (`TIME_ZONE` is "UTC").
         let archived_at = Utc::now().date_naive();
         let statement = client
-            .prepare_cached(queries::PAGE_ARCHIVE_CTE.sql)
+            .prepare_cached(queries::PAGE_ARCHIVE_UPDATE.sql)
             .await
             .map_err(ViewError::from)?;
         client
@@ -573,38 +580,9 @@ pub fn unarchive<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             ));
         }
 
-        // `if page.parent_id and page.parent.archived_at:` (`:354-357`). The
-        // forward FK reads through `_base_manager`, so a soft-deleted parent is
-        // still found; a missing one is a `DoesNotExist` (404).
-        if let Some(parent_id) = page.parent_id {
-            let statement = client
-                .prepare_cached(queries::PAGE_PARENT_ARCHIVED.sql)
-                .await
-                .map_err(ViewError::from)?;
-            let Some(row) = client
-                .query_opt(&statement, &[&parent_id])
-                .await
-                .map_err(ViewError::from)?
-            else {
-                return Err(ViewError::ObjectDoesNotExist);
-            };
-            let archived_at: Option<NaiveDate> = row.try_get(0).map_err(ViewError::from)?;
-            if archived_at.is_some() {
-                // `page.save(update_fields=["parent"])`.
-                let statement = client
-                    .prepare_cached(queries::PAGE_PARENT_DETACH.sql)
-                    .await
-                    .map_err(ViewError::from)?;
-                client
-                    .execute(&statement, &[&page_id])
-                    .await
-                    .map_err(ViewError::from)?;
-            }
-        }
-
-        // `unarchive_archive_page_and_descendants(page_id, None)` (`:359`).
+        // `Page.objects.filter(pk=page_id).update(archived_at=None)` (`:339`).
         let statement = client
-            .prepare_cached(queries::PAGE_ARCHIVE_CTE.sql)
+            .prepare_cached(queries::PAGE_ARCHIVE_UPDATE.sql)
             .await
             .map_err(ViewError::from)?;
         let none: Option<NaiveDate> = None;
@@ -673,7 +651,6 @@ async fn insert_page(client: &Client, page: &Page) -> Result<(), ViewError> {
                 &page.owned_by_id,
                 &page.access,
                 &page.color,
-                &page.parent_id,
                 &page.archived_at,
                 &page.is_locked,
                 &page.view_props,
@@ -715,7 +692,6 @@ async fn update_page(client: &Client, page: &Page) -> Result<(), ViewError> {
                 &page.owned_by_id,
                 &page.access,
                 &page.color,
-                &page.parent_id,
                 &page.archived_at,
                 &page.is_locked,
                 &page.view_props,
@@ -1013,18 +989,6 @@ fn apply(page: &mut Page, values: &write::Validated) {
     if values.contains("color") {
         page.color = values.text("color").unwrap_or_default().to_owned();
     }
-    if values.contains("parent") {
-        page.parent_id = values.uuid("parent");
-    }
-    if values.contains("is_locked") {
-        page.is_locked = values.bool("is_locked").unwrap_or(false);
-    }
-    if values.contains("archived_at") {
-        page.archived_at = values.date("archived_at");
-    }
-    if values.contains("created_by") {
-        page.created_by_id = values.uuid("created_by");
-    }
     if values.contains("description_html") {
         page.description_html = values
             .text("description_html")
@@ -1049,7 +1013,6 @@ fn row_from_page(page: &Page) -> PageRow {
         owned_by_id: page.owned_by_id,
         access: page.access,
         color: page.color.clone(),
-        parent_id: page.parent_id,
         is_favorite: false,
         is_locked: page.is_locked,
         archived_at: page.archived_at,
@@ -1063,25 +1026,6 @@ fn row_from_page(page: &Page) -> PageRow {
         label_ids: Vec::new(),
         project_ids: Vec::new(),
         description_html: page.description_html.clone(),
-    }
-}
-
-/// `Page.objects.get(pk=<value>)`'s `UUIDField.to_python` for the PATCH
-/// `parent` pre-check (`page/base.py:182-189`). A failure is Django's
-/// `ValidationError` → `400 {"error": "Please provide valid detail"}`.
-fn python_uuid(value: Raw<'_>) -> Option<Uuid> {
-    match value {
-        Raw::Json(PyJson::Str(text)) => Uuid::parse_str(text.as_str()?).ok(),
-        Raw::Json(PyJson::Int(number)) => number
-            .to_decimal_string()
-            .parse::<u128>()
-            .ok()
-            .map(Uuid::from_u128),
-        Raw::Json(PyJson::Bool(flag)) => Some(Uuid::from_u128(u128::from(*flag))),
-        Raw::Text(text) => Uuid::parse_str(text).ok(),
-        // A float or a composite reaches `UUIDField.to_python` and raises its
-        // `ValidationError`; `null` is filtered out by the truthiness test.
-        _ => None,
     }
 }
 
@@ -1111,5 +1055,23 @@ fn python_str_datetime(value: chrono::NaiveDateTime) -> String {
         value.format("%Y-%m-%d %H:%M:%S").to_string()
     } else {
         value.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_validation_error_is_a_scalar_field_string() {
+        let response = scalar_field_error("description_html", "Not a valid string.");
+        assert_eq!(response.status(), 400);
+        match response {
+            ViewResponse::Raw { body, .. } => assert_eq!(
+                String::from_utf8(body).expect("utf8"),
+                r#"{"description_html":"Not a valid string."}"#
+            ),
+            other => panic!("expected a raw JSON response, got {other:?}"),
+        }
     }
 }

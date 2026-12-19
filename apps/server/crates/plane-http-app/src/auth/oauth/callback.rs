@@ -93,19 +93,6 @@ callback_handler!(github_space, Github, Space);
 callback_handler!(gitlab_space, Gitlab, Space);
 callback_handler!(gitea_space, Gitea, Space);
 
-/// Which error branch the view is in. The Gitea views differ only in whether
-/// they validate `next_path` before appending it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Branch {
-    /// `not validate_oauth_state(...)` — the app Gitea view appends the **raw**
-    /// `next_path` here (`views/app/gitea.py:76`).
-    StateMismatch,
-    /// `not code`.
-    NoCode,
-    /// `except AuthenticationException`.
-    Exception,
-}
-
 /// One callback view.
 async fn callback(
     ctx: &ViewCtx<'_>,
@@ -167,7 +154,6 @@ async fn callback(
             &base,
             &gitea_host,
             &next_path,
-            Branch::StateMismatch,
             &AuthFlowError::new(provider_error_code(provider)),
         );
     }
@@ -179,7 +165,6 @@ async fn callback(
             &base,
             &gitea_host,
             &next_path,
-            Branch::NoCode,
             &AuthFlowError::new(provider_error_code(provider)),
         );
     };
@@ -206,7 +191,6 @@ async fn callback(
             &base,
             &gitea_host,
             &next_path,
-            Branch::Exception,
             &error,
         ),
         Err(AdapterError::Internal(message)) => Err(ViewError::Unknown(message)),
@@ -349,22 +333,21 @@ fn callback_error(
     base: &str,
     gitea_host: &str,
     next_path: &Option<Json>,
-    branch: Branch,
     error: &AuthFlowError,
 ) -> Result<ViewResponse, ViewError> {
     let params = error_params(error);
     let has_next_path = next_path.as_ref().is_some_and(json_truthy);
     if provider == ProviderKind::Gitea {
-        let next_path_value = match (branch, has_next_path) {
-            // `params["next_path"] = str(next_path)` — raw, `views/app/gitea.py:76`.
-            (Branch::StateMismatch, true) => next_path
-                .as_ref()
-                .map(python_str_json)
-                .or(Some(String::new())),
-            (_, true) => Some(validated_next_path(
+        // Every Gitea error branch — the state mismatch, the missing code and
+        // the `except AuthenticationException` — appends
+        // `str(validate_next_path(next_path))` when `next_path` is truthy
+        // (`views/app/gitea.py:52,76,90,112`, `views/space/gitea.py:49,86`).
+        let next_path_value = if has_next_path {
+            Some(validated_next_path(
                 next_path.as_ref().and_then(|value| value.as_str()),
-            )?),
-            (_, false) => None,
+            )?)
+        } else {
+            None
         };
         let params = with_next_path(params, next_path_value.as_deref());
         let query = urlencode(&params);
@@ -387,21 +370,6 @@ fn provider_error_code(provider: ProviderKind) -> AuthErrorCode {
         ProviderKind::Github => AuthErrorCode::GithubOauthProviderError,
         ProviderKind::Gitlab => AuthErrorCode::GitlabOauthProviderError,
         ProviderKind::Gitea => AuthErrorCode::GiteaOauthProviderError,
-    }
-}
-
-/// `str(value)` for the raw Gitea branch.
-fn python_str_json(value: &Json) -> String {
-    match value {
-        Json::Null => "None".to_string(),
-        Json::Bool(true) => "True".to_string(),
-        Json::Bool(false) => "False".to_string(),
-        Json::Str(text) => text.clone(),
-        Json::Int(number) => number.to_string(),
-        Json::Float(number) => number.to_string(),
-        // `str([...])`/`str({...})` is Python's repr; unreachable here because
-        // every writer of `next_path` stores a string.
-        Json::Array(_) | Json::Object(_) => format!("{value:?}"),
     }
 }
 

@@ -8,7 +8,7 @@
 #   apps/server/routes.json            (path templates and converters)
 #   apps/server/ROUTES.md              (Owner column)
 #   apps/server/deploy/route-groups.yaml (group membership)
-# Route inventory generated from commit 26c84a701e2cb05cc2dfbb2f02927a85d93454f6.
+# Route inventory generated from commit 08190e956a89c7e1f664a9cd76f246a536837bb2.
 #
 # What this file is
 # ----------------

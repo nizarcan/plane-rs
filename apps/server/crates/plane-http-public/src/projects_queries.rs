@@ -78,7 +78,9 @@ plane_query! {
      LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE p.deleted_at IS NULL AND w.slug = $1 \
        AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-            OR p.network = 2)",
+            OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5)))",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),
@@ -171,7 +173,9 @@ plane_query! {
      LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE p.deleted_at IS NULL AND w.slug = $1 \
        AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-            OR p.network = 2) \
+            OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5))) \
        AND p.id = $3",
     [
         ("created_at", Timestamptz),
@@ -232,7 +236,9 @@ plane_query! {
        LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
        WHERE p.deleted_at IS NULL AND w.slug = $1 \
          AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-              OR p.network = 2) \
+              OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5))) \
      ) AS \"__count\"",
     [("count", Int8)]
 }
@@ -255,7 +261,9 @@ plane_query! {
      LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE p.deleted_at IS NULL AND w.slug = $1 \
        AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-            OR p.network = 2)",
+            OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5)))",
     [
         ("id", Uuid),
         ("identifier", Varchar),
@@ -283,7 +291,9 @@ plane_query! {
      LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
      WHERE p.deleted_at IS NULL AND w.slug = $1 \
        AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-            OR p.network = 2) \
+            OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5))) \
        AND p.archived_at IS NULL",
     [
         ("id", Uuid),
@@ -309,7 +319,9 @@ plane_query! {
        LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
        WHERE p.deleted_at IS NULL AND w.slug = $1 \
          AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-              OR p.network = 2) \
+              OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5))) \
      ) AS \"__count\"",
     [("count", Int8)]
 }
@@ -323,7 +335,9 @@ plane_query! {
        LEFT OUTER JOIN project_members pm ON (p.id = pm.project_id) \
        WHERE p.deleted_at IS NULL AND w.slug = $1 \
          AND ((pm.member_id = $2 AND pm.is_active AND pm.deleted_at IS NULL) \
-              OR p.network = 2) \
+              OR (p.network = 2 AND EXISTS (SELECT 1 FROM workspace_members wm \
+                 WHERE wm.workspace_id = p.workspace_id AND wm.member_id = $2 \
+                   AND wm.is_active AND wm.deleted_at IS NULL AND wm.role > 5))) \
          AND p.archived_at IS NULL \
      ) AS \"__count\"",
     [("count", Int8)]
@@ -358,14 +372,28 @@ plane_query! {
 }
 
 plane_query! {
-    /// `Project.objects.filter(pk=project_id, workspace__slug=slug).first()`
-    /// (`plane/api/views/project.py:729`). `.first()` orders by the model's
-    /// default `-created_at` and takes one row.
+    /// `Project.objects.filter(pk=project_id, workspace__slug=slug).filter(
+    /// Q(project_projectmember__member=request.user,
+    ///   project_projectmember__is_active=True)
+    /// | has_workspace_role(request.user, role=ROLE.ADMIN.value)).first()`
+    /// (`plane/api/views/project.py:760-770`): only the project's active
+    /// members and workspace admins get its summary. `.first()` orders by the
+    /// model's default `-created_at` and takes one row.
+    ///
+    /// Bind order: `$1` project id, `$2` workspace slug, `$3` caller id.
     SUMMARY_PROJECT = "v1_projects_summary_project",
     "SELECT p.id, p.name, p.identifier \
      FROM projects p \
      INNER JOIN workspaces w ON (p.workspace_id = w.id) \
      WHERE p.deleted_at IS NULL AND p.id = $1 AND w.slug = $2 \
+       AND (EXISTS (SELECT 1 FROM project_members spm \
+                    WHERE spm.deleted_at IS NULL AND spm.project_id = p.id \
+                      AND spm.member_id = $3 AND spm.is_active) \
+            OR EXISTS (SELECT 1 FROM workspace_members swm \
+                       WHERE swm.deleted_at IS NULL \
+                         AND swm.workspace_id = p.workspace_id \
+                         AND swm.member_id = $3 AND swm.is_active \
+                         AND swm.role = 20)) \
      ORDER BY p.created_at DESC LIMIT 1",
     [("id", Uuid), ("name", Varchar), ("identifier", Varchar)]
 }
@@ -675,6 +703,20 @@ plane_db::plane_query! {
     [("pk", Uuid)]
 }
 
+plane_query! {
+    /// `WorkspaceMember.objects.filter(workspace=workspace,
+    /// member_id=project_lead, role=ROLE.GUEST.value, is_active=True).exists()`
+    /// (`plane/api/views/project.py:271-278`): a workspace guest made project
+    /// lead becomes a project guest rather than a project admin.
+    ///
+    /// Bind order: `$1` workspace id, `$2` the lead user id.
+    WORKSPACE_MEMBER_GUEST_EXISTS = "v1_projects_workspace_member_guest_exists",
+    "SELECT EXISTS (SELECT 1 FROM workspace_members wm \
+       WHERE wm.deleted_at IS NULL AND wm.workspace_id = $1 \
+         AND wm.member_id = $2 AND wm.role = 5 AND wm.is_active) AS present",
+    [("present", Bool)]
+}
+
 /// Every catalogued statement of this route family, in declaration order.
 pub static ALL_QUERIES: &[&Query] = &[
     &PROJECT_LIST_BASE,
@@ -697,6 +739,7 @@ pub static ALL_QUERIES: &[&Query] = &[
     &PROJECT_STATE_BY_ID,
     &PROJECT_ESTIMATE_BY_ID,
     &FAVORITES_SOFT_DELETE,
+    &WORKSPACE_MEMBER_GUEST_EXISTS,
 ];
 
 #[cfg(test)]

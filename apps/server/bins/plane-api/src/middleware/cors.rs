@@ -4,9 +4,10 @@
 
 //! `CorsMiddleware` (`corsheaders/middleware.py`, HTTP_CONTRACT §2).
 //!
-//! Plane's configuration: `CORS_ALLOW_CREDENTIALS=True` unconditionally,
-//! `CORS_URLS_REGEX=^.*$` (every path), and either an allow-list or
-//! `CORS_ALLOW_ALL_ORIGINS=True` when `CORS_ALLOWED_ORIGINS` is empty.
+//! Plane's configuration: `CORS_URLS_REGEX=^.*$` (every path); configured
+//! origins are used verbatim, otherwise the origins of the instance's base
+//! URLs with credentials, and only with none of those is every origin allowed
+//! (without credentials: `*`).
 //!
 //! The request phase answers a preflight (`OPTIONS` +
 //! `Access-Control-Request-Method`) with an empty 200 before *any* other
@@ -135,21 +136,16 @@ mod tests {
         Settings::from_source(&env, plane_core::config::Role::Api).expect("settings")
     }
 
-    /// HTTP_CONTRACT §A.1.3: allow-all echoes the origin and adds credentials.
+    /// HTTP_CONTRACT §A.1.3: with no configured or derived origin,
+    /// django-cors-headers allows every origin (`*`) without credentials.
     #[test]
-    fn allow_all_echoes_the_origin() {
+    fn allow_all_without_origins_uses_star() {
         let config = settings("");
         let request = ctx(Method::GET, &[("origin", "http://localhost:3000")]);
         let resp = response(&config, &request, Resp::empty(200, "application/json"));
         assert_eq!(resp.header("vary"), Some("origin"));
-        assert_eq!(
-            resp.header("access-control-allow-origin"),
-            Some("http://localhost:3000")
-        );
-        assert_eq!(
-            resp.header("access-control-allow-credentials"),
-            Some("true")
-        );
+        assert_eq!(resp.header("access-control-allow-origin"), Some("*"));
+        assert!(resp.header("access-control-allow-credentials").is_none());
         assert!(resp.header("access-control-allow-methods").is_none());
 
         // No Origin: Vary is still added, nothing else.
@@ -203,6 +199,29 @@ mod tests {
         // A different port is a different origin.
         let wrong_port = ctx(Method::GET, &[("origin", "http://localhost:3001")]);
         let resp = response(&config, &wrong_port, Resp::empty(200, "application/json"));
+        assert!(resp.header("access-control-allow-origin").is_none());
+    }
+
+    /// A base URL supplies an allowed origin; credentials stay on and the
+    /// request Origin is echoed.
+    #[test]
+    fn derived_base_url_origin_echoes_with_credentials() {
+        let env = plane_core::config::EnvMap::new()
+            .set("REDIS_URL", "redis://127.0.0.1:6379/0")
+            .set("WEB_URL", "http://localhost:3000/");
+        let config = Settings::from_source(&env, plane_core::config::Role::Api).expect("settings");
+        let request = ctx(Method::GET, &[("origin", "http://localhost:3000")]);
+        let resp = response(&config, &request, Resp::empty(200, "application/json"));
+        assert_eq!(
+            resp.header("access-control-allow-origin"),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            resp.header("access-control-allow-credentials"),
+            Some("true")
+        );
+        let other = ctx(Method::GET, &[("origin", "http://evil.example")]);
+        let resp = response(&config, &other, Resp::empty(200, "application/json"));
         assert!(resp.header("access-control-allow-origin").is_none());
     }
 

@@ -102,7 +102,7 @@ fn cors_modes() {
     let unset = load(base());
     assert!(unset.cors.allow_all_origins);
     assert!(unset.cors.allowed_origins.is_empty());
-    assert!(unset.cors.allow_credentials);
+    assert!(!unset.cors.allow_credentials);
     assert_eq!(
         unset.cors.allow_headers,
         vec![
@@ -123,6 +123,7 @@ fn cors_modes() {
 
     let list = load(base().set("CORS_ALLOWED_ORIGINS", " a ,, b ,"));
     assert!(!list.cors.allow_all_origins);
+    assert!(list.cors.allow_credentials);
     assert_eq!(
         list.cors.allowed_origins,
         vec!["a".to_string(), "b".to_string()]
@@ -131,6 +132,35 @@ fn cors_modes() {
     let blank = load(base().set("CORS_ALLOWED_ORIGINS", " , "));
     assert!(blank.cors.allow_all_origins);
     assert!(blank.cors.allowed_origins.is_empty());
+    assert!(!blank.cors.allow_credentials);
+
+    // Without configured origins, the instance's own base URLs supply them.
+    let derived = load(
+        base()
+            .set("WEB_URL", "https://Plane.Example.com/path")
+            .set("APP_BASE_URL", "https://plane.example.com")
+            .set("SPACE_BASE_URL", "http://spaces.example.com/")
+            .set("LIVE_BASE_URL", "not a url"),
+    );
+    assert!(!derived.cors.allow_all_origins);
+    assert!(derived.cors.allow_credentials);
+    assert_eq!(
+        derived.cors.allowed_origins,
+        vec![
+            "https://plane.example.com".to_string(),
+            "http://spaces.example.com".to_string(),
+        ]
+    );
+    // Configured origins override the base URLs.
+    let configured = load(
+        base()
+            .set("CORS_ALLOWED_ORIGINS", "https://only.example.com")
+            .set("WEB_URL", "https://plane.example.com"),
+    );
+    assert_eq!(
+        configured.cors.allowed_origins,
+        vec!["https://only.example.com".to_string()]
+    );
 }
 
 // ENV.md §2.1: `_cookies_secure(web_url, cors_allowed_origins, app_base_url)`
@@ -339,12 +369,12 @@ fn plain_int_variables() {
 #[test]
 fn num_proxies() {
     let unset = load(base());
-    assert_eq!(unset.throttling.num_proxies, None);
+    assert_eq!(unset.throttling.num_proxies, Some(1));
     assert!(unset.warnings.is_empty());
 
     assert_eq!(
         load(base().set("NUM_PROXIES", "")).throttling.num_proxies,
-        None
+        Some(1)
     );
     assert_eq!(
         load(base().set("NUM_PROXIES", "0")).throttling.num_proxies,
@@ -379,7 +409,7 @@ fn num_proxies() {
 
     for value in ["1234", "abc", "1.5", "-1", "１２３４"] {
         let settings = load(base().set("NUM_PROXIES", value));
-        assert_eq!(settings.throttling.num_proxies, None, "{value:?}");
+        assert_eq!(settings.throttling.num_proxies, Some(1), "{value:?}");
         assert_eq!(settings.warnings.len(), 1, "{value:?}");
         assert_eq!(settings.warnings[0].variable, "NUM_PROXIES");
     }
@@ -389,6 +419,7 @@ fn num_proxies() {
     assert_eq!(defaults.throttling.authentication_rate_limit, "10/minute");
     assert_eq!(defaults.throttling.anon_rate, "30/minute");
     assert_eq!(defaults.throttling.asset_rate, "5/minute");
+    assert_eq!(defaults.throttling.asset_user_rate, "60/minute");
     assert_eq!(defaults.throttling.email_verification_rate, "3/hour");
 }
 
@@ -585,6 +616,16 @@ fn storage_rules() {
         Some("example.com/uploads")
     );
     assert_eq!(with_path.storage.url_protocol.as_deref(), Some("https:"));
+
+    // MINIO_ENDPOINT_SSL forces the protocol even when WEB_URL is plain http.
+    let tls = load(
+        base()
+            .set("USE_MINIO", "1")
+            .set("AWS_S3_ENDPOINT_URL", "http://minio:9000")
+            .set("WEB_URL", "http://example.com")
+            .set("MINIO_ENDPOINT_SSL", "1"),
+    );
+    assert_eq!(tls.storage.url_protocol.as_deref(), Some("https:"));
 
     // No endpoint -> no custom domain even with MinIO on.
     let no_endpoint = load(base().set("USE_MINIO", "1"));

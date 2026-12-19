@@ -109,7 +109,7 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
         let user = support::user_id(ctx)?;
         let client = client(ctx)?;
 
-        let Some(board) = board::board_by_anchor(client, anchor).await? else {
+        let Some(board) = board::published_board(client, anchor).await? else {
             return Ok(write::error_body(404, "Project is not published"));
         };
         if !board.is_comments_enabled {
@@ -272,7 +272,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         let user = support::user_id(ctx)?;
         let client = client(ctx)?;
 
-        let Some(board) = board::board_by_anchor(client, anchor).await? else {
+        let Some(board) = board::published_board(client, anchor).await? else {
             return Ok(write::error_body(404, "Project is not published"));
         };
         let statement = queries::PUBLIC_ASSET_FOR_USER.prepare(client).await?;

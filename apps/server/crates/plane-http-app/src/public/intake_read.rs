@@ -70,9 +70,18 @@ async fn list_inner(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     let Some(project_id) = board.project_id else {
         return Ok(intake_not_enabled());
     };
-    if board.intake_id.is_none() {
+    let Some(board_intake_id) = board.intake_id else {
         return Ok(intake_not_enabled());
+    };
+    // Only the board's own intake, and only the caller's own submissions: the
+    // board never shows the intake list (`intake.py:65-67`).
+    if intake_id != board_intake_id {
+        return Ok(error_body(404, "Intake not found"));
     }
+    let user_id = ctx
+        .user
+        .id()
+        .ok_or(plane_core::error::ApiError::NotAuthenticated)?;
     let timezone = user_timezone(ctx);
     let filters = match LegacyFilters::parse(
         &FilterParams::Get(ctx.query()),
@@ -85,7 +94,14 @@ async fn list_inner(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     builder.require_left(plane_query::issue::model::Relation::States);
     builder.require_inner(plane_query::issue::model::Relation::Projects);
     builder.and(Frag::is_null("issues.deleted_at"));
-    builder.and(Frag::compare("ii.intake_id", "=", Value::Uuid(intake_id)));
+    builder.and(Frag::compare(
+        "ii.intake_id",
+        "=",
+        Value::Uuid(board_intake_id),
+    ));
+    // Only the caller's own submissions (`issue_intake__created_by=request.user`,
+    // `intake.py:73`).
+    builder.and(Frag::compare("ii.created_by_id", "=", Value::Uuid(user_id)));
     builder.and(Frag::compare(
         "issues.workspace_id",
         "=",
@@ -151,18 +167,33 @@ async fn retrieve_inner(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     let Some(project_id) = board.project_id else {
         return Ok(intake_not_enabled());
     };
-    if board.intake_id.is_none() {
+    let Some(board_intake_id) = board.intake_id else {
         return Ok(intake_not_enabled());
+    };
+    let user_id = ctx
+        .user
+        .id()
+        .ok_or(plane_core::error::ApiError::NotAuthenticated)?;
+    // `filter(..., intake_id=project_deploy_board.intake_id, created_by=request.user)`
+    // plus the URL-intake mismatch guard (`intake.py:267-275`).
+    if intake_id != board_intake_id {
+        return Ok(error_body(404, "Intake issue not found"));
     }
     let statement = queries::PUBLIC_INTAKE_ISSUE.prepare(client).await?;
     let row = client
         .query_opt(
             &statement,
-            &[&pk, &board.workspace_id, &project_id, &intake_id],
+            &[
+                &pk,
+                &board.workspace_id,
+                &project_id,
+                &board_intake_id,
+                &user_id,
+            ],
         )
         .await?;
     let Some(row) = row else {
-        return Err(ViewError::ObjectDoesNotExist);
+        return Ok(error_body(404, "Intake issue not found"));
     };
     let issue_id: Uuid = row.try_get(0).map_err(ViewError::from)?;
     let statement = queries::PUBLIC_INTAKE_ISSUE_VALUES.prepare(client).await?;

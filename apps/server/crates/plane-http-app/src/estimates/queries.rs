@@ -233,11 +233,33 @@ plane_query! {
 }
 
 plane_query! {
-    /// `WorkspaceEstimatesEndpoint.get` (`plane/app/views/workspace/estimate.py:22-30`):
-    /// the estimates referenced by the workspace's projects, with the project
-    /// `pk__in=` subquery the ORM builds from `values_list("estimate_id")`.
+    /// `WorkspaceMember.objects.filter(workspace__slug=slug, member=request.user,
+    /// is_active=True).values_list("role", flat=True).first()`
+    /// (`plane/app/views/workspace/estimate.py:26-30`).
     ///
-    /// Bind order: `$1` workspace slug (used twice, as Django does).
+    /// Bind order: `$1` member id, `$2` workspace slug.
+    WORKSPACE_ROLE = "estimates_workspace_role",
+    "SELECT workspace_members.role FROM workspace_members \
+     INNER JOIN workspaces ON workspace_members.workspace_id = workspaces.id \
+     WHERE workspace_members.deleted_at IS NULL AND workspace_members.is_active \
+       AND workspace_members.member_id = $1 AND workspaces.slug = $2 \
+     ORDER BY workspace_members.created_at DESC LIMIT 1",
+    [("role", Int2)]
+}
+
+plane_query! {
+    /// `WorkspaceEstimatesEndpoint.get` (`plane/app/views/workspace/estimate.py:22-44`):
+    /// the estimates referenced by the workspace's visible projects, with the
+    /// project `pk__in=`/`project_id__in=` subqueries the ORM builds from
+    /// `values_list`.
+    ///
+    /// Visibility: admins see every project; members see their active project
+    /// memberships plus public (`network = 2`) projects; guests only their
+    /// memberships (`estimate.py:31-36`). The `$4` admin flag short-circuits
+    /// the membership branch for the common admin case.
+    ///
+    /// Bind order: `$1` workspace slug, `$2` member id, `$3` include public
+    /// projects (workspace member role), `$4` is workspace admin.
     WORKSPACE_ESTIMATES = "estimates_workspace_estimates",
     "SELECT e.\"created_at\", e.\"updated_at\", e.\"created_by_id\", \
      e.\"updated_by_id\", e.\"deleted_at\", e.\"id\", e.\"project_id\", \
@@ -251,6 +273,23 @@ plane_query! {
        INNER JOIN workspaces w2 ON (p2.workspace_id = w2.id) \
        WHERE p2.deleted_at IS NULL AND p2.estimate_id IS NOT NULL \
          AND w2.slug = $1 \
+         AND ($4::boolean \
+           OR p2.id IN (SELECT pm.project_id FROM project_members pm \
+             INNER JOIN workspaces w3 ON (pm.workspace_id = w3.id) \
+             WHERE pm.deleted_at IS NULL AND pm.is_active AND pm.member_id = $2 \
+               AND w3.slug = $1) \
+           OR ($3::boolean AND p2.network = 2)) \
+     ) AND e.project_id IN ( \
+       SELECT p3.id FROM projects p3 \
+       INNER JOIN workspaces w4 ON (p3.workspace_id = w4.id) \
+       WHERE p3.deleted_at IS NULL AND p3.estimate_id IS NOT NULL \
+         AND w4.slug = $1 \
+         AND ($4::boolean \
+           OR p3.id IN (SELECT pm.project_id FROM project_members pm \
+             INNER JOIN workspaces w3 ON (pm.workspace_id = w3.id) \
+             WHERE pm.deleted_at IS NULL AND pm.is_active AND pm.member_id = $2 \
+               AND w3.slug = $1) \
+           OR ($3::boolean AND p3.network = 2)) \
      ) AND w.slug = $1 \
      ORDER BY e.\"name\" ASC",
     [
@@ -277,5 +316,6 @@ pub static ALL_QUERIES: &[&Query] = &[
     &ESTIMATE_POINTS_BY_ESTIMATES,
     &ESTIMATE_BY_ID,
     &ESTIMATE_POINTS_OF_ESTIMATE,
+    &WORKSPACE_ROLE,
     &WORKSPACE_ESTIMATES,
 ];

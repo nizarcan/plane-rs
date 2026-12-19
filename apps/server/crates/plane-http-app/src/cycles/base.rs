@@ -1516,8 +1516,8 @@ pub(crate) async fn points_chart(
             .map_err(ViewError::from)?;
         let mut sum = 0.0_f64;
         for row in &rows {
-            let value: f64 = row.try_get(0).map_err(ViewError::from)?;
-            sum += value;
+            let value: Option<String> = row.try_get(0).map_err(ViewError::from)?;
+            sum += plane_core::estimate::estimate_to_float(value.as_deref().unwrap_or(""));
         }
         (sum, !rows.is_empty())
     };
@@ -1541,9 +1541,12 @@ pub(crate) async fn points_chart(
         let mut out: Vec<(chrono::NaiveDate, f64)> = Vec::with_capacity(rows.len());
         for row in &rows {
             let date: Option<chrono::NaiveDate> = row.try_get(0).map_err(ViewError::from)?;
-            let value: f64 = row.try_get(1).map_err(ViewError::from)?;
+            let value: Option<String> = row.try_get(1).map_err(ViewError::from)?;
             if let Some(date) = date {
-                out.push((date, value));
+                out.push((
+                    date,
+                    plane_core::estimate::estimate_to_float(value.as_deref().unwrap_or("")),
+                ));
             }
         }
         out
@@ -1653,6 +1656,9 @@ pub(crate) fn date_chart(
     points: Option<&[(chrono::NaiveDate, f64)]>,
     issues: Option<&[(chrono::NaiveDate, i64)]>,
 ) -> Chart {
+    // `clamp_end(queryset.start_date, queryset.end_date)` limits charts stored
+    // before the 3660-day range limit existed (`analytics_plot.py:160-163,200`).
+    let last = plane_core::date_range::clamp_end(first, last);
     let today = Utc::now().date_naive();
     let mut entries = Vec::new();
     if last >= first {

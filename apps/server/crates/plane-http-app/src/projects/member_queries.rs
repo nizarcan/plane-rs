@@ -195,14 +195,15 @@ plane_query! {
 
 plane_query! {
     /// Route 144's reactivation select: `ProjectMember.objects.filter(
-    /// project_id=project_id, member_id__in=[…])` (`member.py:126-129`).
+    /// project_id=project_id, member_id__in=[…])` (`member.py:126-129`), with
+    /// the role/is_active columns the equal-or-higher guard reads.
     ///
     /// Bind order: `$1` project id, `$2` member id array.
     PROJECT_MEMBERS_FOR_UPDATE = "members_project_members_for_update",
-    "SELECT pm.id, pm.member_id FROM project_members pm \
+    "SELECT pm.id, pm.member_id, pm.role, pm.is_active FROM project_members pm \
      WHERE pm.deleted_at IS NULL AND pm.project_id = $1 \
        AND pm.member_id = ANY($2)",
-    [("id", Uuid), ("member_id", Uuid)]
+    [("id", Uuid), ("member_id", Uuid), ("role", Int2), ("is_active", Bool)]
 }
 
 plane_query! {

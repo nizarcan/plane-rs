@@ -31,14 +31,14 @@
 //! * `ENABLE_EMAIL_PASSWORD` is seeded `"1"` (`core.py:16-17`) while
 //!   `email.py:30` falls back to `None`; both mean "enabled" (`None != "0"`).
 //!
-//! ## What the `/auth/` surface does **not** read
+//! ## What the `/auth/` surface reads
 //!
-//! `IS_GOOGLE_ENABLED`, `IS_GITHUB_ENABLED`, `IS_GITLAB_ENABLED` and
-//! `IS_GITEA_ENABLED` are never read under `plane/authentication/`: the only
-//! reader is the instance-admin endpoint (`license/api/views/instance.py:122`,
-//! Phase 7). The OAuth providers gate on their client id/secret/host instead,
-//! which is why those four reads are here ([`google`], [`github`], [`gitlab`],
-//! [`gitea`]) and the `IS_*` flags are not.
+//! Besides the credentials, each OAuth provider requires its `IS_*_ENABLED`
+//! flag to be the exact string `"1"` (`google.py:35-44`, `github.py:47-55`,
+//! `gitlab.py:40-55`, `gitea.py:39-49`). The defaults are `"0"`, so a provider
+//! with credentials but no enabled flag is `*_NOT_CONFIGURED`. The reads are
+//! here ([`google`], [`github`], [`gitlab`], [`gitea`]) with the credentials in
+//! the same `get_configuration_value` call, as in the providers.
 
 use deadpool_postgres::Client;
 use plane_core::config::Settings;
@@ -371,38 +371,48 @@ pub async fn sync_enabled(
 // OAuth providers
 // ---------------------------------------------------------------------------
 
-/// `(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)` from
+/// `(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, IS_GOOGLE_ENABLED)` from
 /// `GoogleOAuthProvider.__init__` (`provider/oauth/google.py:28-45`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoogleConfiguration {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
+    /// `IS_GOOGLE_ENABLED`, defaulting to `"0"`.
+    pub is_enabled: Option<String>,
 }
 
 impl GoogleConfiguration {
-    /// `if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)`
-    /// (`google.py:41`) — `GOOGLE_NOT_CONFIGURED`.
+    /// `if not (IS_GOOGLE_ENABLED == "1" and GOOGLE_CLIENT_ID and
+    /// GOOGLE_CLIENT_SECRET)` (`google.py:41-46`) — `GOOGLE_NOT_CONFIGURED`.
     #[must_use]
     pub fn configured(&self) -> bool {
-        truthy(self.client_id.as_deref()) && truthy(self.client_secret.as_deref())
+        self.is_enabled.as_deref() == Some("1")
+            && truthy(self.client_id.as_deref())
+            && truthy(self.client_secret.as_deref())
     }
 }
 
-/// `(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_ORGANIZATION_ID)`
-/// (`provider/oauth/github.py:34-47`). The organization id is optional: a
-/// truthy value adds the `read:org` scope and enables the membership check.
+/// `(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_ORGANIZATION_ID,
+/// IS_GITHUB_ENABLED)` (`provider/oauth/github.py:34-55`). The organization id
+/// is optional: a truthy value adds the `read:org` scope and enables the
+/// membership check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GithubConfiguration {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub organization_id: Option<String>,
+    /// `IS_GITHUB_ENABLED`, defaulting to `"0"`.
+    pub is_enabled: Option<String>,
 }
 
 impl GithubConfiguration {
-    /// `if not (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)` (`github.py:49`).
+    /// `if not (IS_GITHUB_ENABLED == "1" and GITHUB_CLIENT_ID and
+    /// GITHUB_CLIENT_SECRET)` (`github.py:49-54`).
     #[must_use]
     pub fn configured(&self) -> bool {
-        truthy(self.client_id.as_deref()) && truthy(self.client_secret.as_deref())
+        self.is_enabled.as_deref() == Some("1")
+            && truthy(self.client_id.as_deref())
+            && truthy(self.client_secret.as_deref())
     }
 
     /// `if self.organization_id:` (`github.py:58`).
@@ -412,8 +422,8 @@ impl GithubConfiguration {
     }
 }
 
-/// `(GITLAB_CLIENT_ID, GITLAB_CLIENT_SECRET, GITLAB_HOST)`
-/// (`provider/oauth/gitlab.py:26-47`). `GITLAB_HOST` defaults to
+/// `(GITLAB_CLIENT_ID, GITLAB_CLIENT_SECRET, GITLAB_HOST, IS_GITLAB_ENABLED)`
+/// (`provider/oauth/gitlab.py:26-55`). `GITLAB_HOST` defaults to
 /// `os.environ.get("GITLAB_HOST", "https://gitlab.com")` — the literal is the
 /// call site's default, so an unset environment keeps `gitlab.com`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -421,40 +431,46 @@ pub struct GitlabConfiguration {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub host: Option<String>,
+    /// `IS_GITLAB_ENABLED`, defaulting to `"0"`.
+    pub is_enabled: Option<String>,
 }
 
 impl GitlabConfiguration {
-    /// `if not (GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET and GITLAB_HOST)`
-    /// (`gitlab.py:47`).
+    /// `if not (IS_GITLAB_ENABLED == "1" and GITLAB_CLIENT_ID and
+    /// GITLAB_CLIENT_SECRET and GITLAB_HOST)` (`gitlab.py:48-53`).
     #[must_use]
     pub fn configured(&self) -> bool {
-        truthy(self.client_id.as_deref())
+        self.is_enabled.as_deref() == Some("1")
+            && truthy(self.client_id.as_deref())
             && truthy(self.client_secret.as_deref())
             && truthy(self.host.as_deref())
     }
 }
 
-/// `(GITEA_CLIENT_ID, GITEA_CLIENT_SECRET, GITEA_HOST)`
-/// (`provider/oauth/gitea.py:25-45`). No host default.
+/// `(GITEA_CLIENT_ID, GITEA_CLIENT_SECRET, GITEA_HOST, IS_GITEA_ENABLED)`
+/// (`provider/oauth/gitea.py:25-49`). No host default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GiteaConfiguration {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub host: Option<String>,
+    /// `IS_GITEA_ENABLED`, defaulting to `"0"`.
+    pub is_enabled: Option<String>,
 }
 
 impl GiteaConfiguration {
-    /// `if not (GITEA_CLIENT_ID and GITEA_CLIENT_SECRET and GITEA_HOST)`
-    /// (`gitea.py:42`).
+    /// `if not (IS_GITEA_ENABLED == "1" and GITEA_CLIENT_ID and
+    /// GITEA_CLIENT_SECRET and GITEA_HOST)` (`gitea.py:43-48`).
     #[must_use]
     pub fn configured(&self) -> bool {
-        truthy(self.client_id.as_deref())
+        self.is_enabled.as_deref() == Some("1")
+            && truthy(self.client_id.as_deref())
             && truthy(self.client_secret.as_deref())
             && truthy(self.host.as_deref())
     }
 }
 
-/// `GoogleOAuthProvider.__init__`'s configuration (`google.py:28-39`).
+/// `GoogleOAuthProvider.__init__`'s configuration (`google.py:28-44`).
 ///
 /// # Errors
 ///
@@ -466,17 +482,22 @@ pub async fn google(
     let values = configuration_values(
         client,
         settings,
-        &[("GOOGLE_CLIENT_ID", None), ("GOOGLE_CLIENT_SECRET", None)],
+        &[
+            ("GOOGLE_CLIENT_ID", None),
+            ("GOOGLE_CLIENT_SECRET", None),
+            ("IS_GOOGLE_ENABLED", Some("0")),
+        ],
     )
     .await?;
     let mut values = values.into_iter();
     Ok(GoogleConfiguration {
         client_id: values.next().flatten(),
         client_secret: values.next().flatten(),
+        is_enabled: values.next().flatten(),
     })
 }
 
-/// `GithubOAuthProvider.__init__`'s configuration (`github.py:34-46`).
+/// `GithubOAuthProvider.__init__`'s configuration (`github.py:34-52`).
 ///
 /// # Errors
 ///
@@ -492,6 +513,7 @@ pub async fn github(
             ("GITHUB_CLIENT_ID", None),
             ("GITHUB_CLIENT_SECRET", None),
             ("GITHUB_ORGANIZATION_ID", None),
+            ("IS_GITHUB_ENABLED", Some("0")),
         ],
     )
     .await?;
@@ -500,10 +522,11 @@ pub async fn github(
         client_id: values.next().flatten(),
         client_secret: values.next().flatten(),
         organization_id: values.next().flatten(),
+        is_enabled: values.next().flatten(),
     })
 }
 
-/// `GitLabOAuthProvider.__init__`'s configuration (`gitlab.py:26-40`).
+/// `GitLabOAuthProvider.__init__`'s configuration (`gitlab.py:26-53`).
 ///
 /// # Errors
 ///
@@ -519,6 +542,7 @@ pub async fn gitlab(
             ("GITLAB_CLIENT_ID", None),
             ("GITLAB_CLIENT_SECRET", None),
             ("GITLAB_HOST", Some("https://gitlab.com")),
+            ("IS_GITLAB_ENABLED", Some("0")),
         ],
     )
     .await?;
@@ -527,10 +551,11 @@ pub async fn gitlab(
         client_id: values.next().flatten(),
         client_secret: values.next().flatten(),
         host: values.next().flatten(),
+        is_enabled: values.next().flatten(),
     })
 }
 
-/// `GiteaOAuthProvider.__init__`'s configuration (`gitea.py:25-39`).
+/// `GiteaOAuthProvider.__init__`'s configuration (`gitea.py:25-48`).
 ///
 /// # Errors
 ///
@@ -543,6 +568,7 @@ pub async fn gitea(client: &Client, settings: &Settings) -> Result<GiteaConfigur
             ("GITEA_CLIENT_ID", None),
             ("GITEA_CLIENT_SECRET", None),
             ("GITEA_HOST", None),
+            ("IS_GITEA_ENABLED", Some("0")),
         ],
     )
     .await?;
@@ -551,6 +577,7 @@ pub async fn gitea(client: &Client, settings: &Settings) -> Result<GiteaConfigur
         client_id: values.next().flatten(),
         client_secret: values.next().flatten(),
         host: values.next().flatten(),
+        is_enabled: values.next().flatten(),
     })
 }
 
@@ -609,10 +636,12 @@ mod tests {
 
     #[test]
     fn oauth_configuration_gates_match_the_providers() {
+        let enabled = || Some("1".to_string());
         assert!(
             GoogleConfiguration {
                 client_id: Some("id".to_string()),
                 client_secret: Some("secret".to_string()),
+                is_enabled: enabled(),
             }
             .configured()
         );
@@ -620,15 +649,55 @@ mod tests {
             !GoogleConfiguration {
                 client_id: Some("id".to_string()),
                 client_secret: Some(String::new()),
+                is_enabled: enabled(),
             }
             .configured()
         );
+        // Credentials without `IS_*_ENABLED == "1"` are not configured.
+        for value in [None, Some("0".to_string()), Some("true".to_string())] {
+            assert!(
+                !GoogleConfiguration {
+                    client_id: Some("id".to_string()),
+                    client_secret: Some("secret".to_string()),
+                    is_enabled: value.clone(),
+                }
+                .configured()
+            );
+            assert!(
+                !GithubConfiguration {
+                    client_id: Some("id".to_string()),
+                    client_secret: Some("secret".to_string()),
+                    organization_id: None,
+                    is_enabled: value.clone(),
+                }
+                .configured()
+            );
+            assert!(
+                !GitlabConfiguration {
+                    client_id: Some("id".to_string()),
+                    client_secret: Some("secret".to_string()),
+                    host: Some("https://gitlab.com".to_string()),
+                    is_enabled: value.clone(),
+                }
+                .configured()
+            );
+            assert!(
+                !GiteaConfiguration {
+                    client_id: Some("id".to_string()),
+                    client_secret: Some("secret".to_string()),
+                    host: Some("https://gitea.example".to_string()),
+                    is_enabled: value.clone(),
+                }
+                .configured()
+            );
+        }
         // GitHub does not require the organization id.
         assert!(
             GithubConfiguration {
                 client_id: Some("id".to_string()),
                 client_secret: Some("secret".to_string()),
                 organization_id: None,
+                is_enabled: enabled(),
             }
             .configured()
         );
@@ -638,6 +707,7 @@ mod tests {
                 client_id: Some("id".to_string()),
                 client_secret: Some("secret".to_string()),
                 host: Some("https://gitlab.com".to_string()),
+                is_enabled: enabled(),
             }
             .configured()
         );
@@ -647,6 +717,7 @@ mod tests {
                 client_id: Some("id".to_string()),
                 client_secret: Some("secret".to_string()),
                 host: None,
+                is_enabled: enabled(),
             }
             .configured()
         );

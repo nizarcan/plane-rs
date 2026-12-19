@@ -472,19 +472,83 @@ fn current_instance_json(row: &ModuleRow, timezone: Tz) -> Result<String, ViewEr
 // Body validation
 // ---------------------------------------------------------------------------
 
-/// `ModuleWriteSerializer`'s `validate()` (`serializers/module.py:55-62`):
-/// `ValidationError("Start date cannot exceed target date")` is a non-field
-/// error and only runs when `to_internal_value` succeeded.
-fn validate_dates(serializer: &Serializer<'_>) -> Option<ViewResponse> {
-    let Some(write::Value::Date(start)) = serializer.value("start_date") else {
-        return None;
+/// `ModuleWriteSerializer.validate` (`plane/app/serializers/module.py:63-81`)
+/// on the peeked validated values. Returns a 400 body for the first failing
+/// check, or the sanitized `description_html` replacement to use after
+/// `finish()`.
+fn validate_module(
+    serializer: &Serializer<'_>,
+    instance_dates: Option<(Option<chrono::NaiveDate>, Option<chrono::NaiveDate>)>,
+) -> Result<Result<Option<JsonText>, ViewResponse>, ViewError> {
+    let start_value = serializer.value("start_date");
+    let target_value = serializer.value("target_date");
+    if let (Some(write::Value::Date(start)), Some(write::Value::Date(target))) =
+        (start_value, target_value)
+        && start > target
+    {
+        return Ok(Err(write::field_string_error(
+            "non_field_errors",
+            "Start date cannot exceed target date",
+        )));
+    }
+
+    // `validate_range(data, self.instance, "start_date", "target_date")`
+    // (`serializers/module.py:68`, `utils/date_range.py:22-39`).
+    let start_present = start_value.is_some();
+    let target_present = target_value.is_some();
+    if !(instance_dates.is_some() && !start_present && !target_present) {
+        let start = if start_present {
+            match start_value {
+                Some(write::Value::Date(value)) => Some(*value),
+                _ => None,
+            }
+        } else {
+            instance_dates.and_then(|(start, _)| start)
+        };
+        let target = if target_present {
+            match target_value {
+                Some(write::Value::Date(value)) => Some(*value),
+                _ => None,
+            }
+        } else {
+            instance_dates.and_then(|(_, target)| target)
+        };
+        if let (Some(start), Some(target)) = (start, target)
+            && plane_core::date_range::range_too_long(start, target)
+        {
+            return Ok(Err(write::field_string_error(
+                "non_field_errors",
+                &plane_core::date_range::range_error_message(),
+            )));
+        }
+    }
+
+    // `description_html` is a JSONField; only a truthy JSON **string** is
+    // sanitized and replaced (`serializers/module.py:71-78`).
+    let Some(write::Value::Json(text)) = serializer.value("description_html") else {
+        return Ok(Ok(None));
     };
-    let Some(write::Value::Date(target)) = serializer.value("target_date") else {
-        return None;
+    let parsed = plane_serde::pyjson::loads(text.as_str().as_bytes(), "utf-8")
+        .map_err(|error| ViewError::Unknown(error.to_string()))?;
+    let plane_serde::pyjson::Value::Str(string) = &parsed else {
+        return Ok(Ok(None));
     };
-    (start > target).then(|| {
-        write::field_string_error("non_field_errors", "Start date cannot exceed target date")
-    })
+    let raw = string.as_str().unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(Ok(None));
+    }
+    match crate::write::description::validate_html_content(raw) {
+        crate::write::description::HtmlValidation::Unchanged => Ok(Ok(None)),
+        crate::write::description::HtmlValidation::Sanitized(clean) => {
+            let stored = JsonText::from_json(&Json::Str(PyStr::from(clean.as_str())))
+                .map_err(ViewError::from)?;
+            Ok(Ok(Some(stored)))
+        }
+        crate::write::description::HtmlValidation::Invalid => Ok(Err(write::field_string_error(
+            "error",
+            "html content is not valid",
+        ))),
+    }
 }
 
 /// The `lead` column: `lead_id` (declared first) and `lead` (the model
@@ -549,10 +613,12 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
 
         let mut serializer = Serializer::new(ctx, false)?;
         module_write_serializer::validate(&mut serializer, client).await?;
-        if !serializer.has_errors()
-            && let Some(response) = validate_dates(&serializer)
-        {
-            return Ok(response);
+        let mut description_html = None;
+        if !serializer.has_errors() {
+            match validate_module(&serializer, None)? {
+                Ok(replacement) => description_html = replacement,
+                Err(response) => return Ok(response),
+            }
         }
         let values = match serializer.finish() {
             Ok(values) => values,
@@ -592,7 +658,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             name,
             description: values.text("description").unwrap_or_default().to_owned(),
             description_text: values.json("description_text").cloned(),
-            description_html: values.json("description_html").cloned(),
+            description_html: description_html.or_else(|| values.json("description_html").cloned()),
             start_date: values.date("start_date"),
             target_date: values.date("target_date"),
             status: values.text("status").unwrap_or("planned").to_owned(),
@@ -742,10 +808,12 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
 
         let mut serializer = Serializer::new(ctx, true)?;
         module_write_serializer::validate(&mut serializer, client).await?;
-        if !serializer.has_errors()
-            && let Some(response) = validate_dates(&serializer)
-        {
-            return Ok(response);
+        let mut description_html = None;
+        if !serializer.has_errors() {
+            match validate_module(&serializer, Some((row.start_date, row.target_date)))? {
+                Ok(replacement) => description_html = replacement,
+                Err(response) => return Ok(response),
+            }
         }
         let values = match serializer.finish() {
             Ok(values) => values,
@@ -811,7 +879,9 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         ) {
             module.description_text = value;
         }
-        if let Some(value) = nullable(
+        if let Some(value) = description_html {
+            module.description_html = Some(value);
+        } else if let Some(value) = nullable(
             &values,
             "description_html",
             values.json("description_html").cloned(),

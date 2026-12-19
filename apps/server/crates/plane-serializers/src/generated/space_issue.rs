@@ -1821,6 +1821,77 @@ impl<'a> crate::ser::DrfSerialize for IssueStateFlatSerializer<'a> {
     }
 }
 
+/// `plane.space.serializer.issue.IssueVoteListPublicSerializer` (model: `db.IssueVote`).
+///
+/// Fields are in DRF `_readable_fields` order, which is the
+/// `to_representation` key order.
+#[derive(Clone, Debug)]
+pub struct IssueVoteListPublicSerializer<'a> {
+    /// `issue`: PrimaryKeyRelatedField (source `issue`).
+    pub issue: uuid::Uuid,
+    /// `vote`: ChoiceField (source `vote`).
+    pub vote: i64,
+    /// `workspace`: PrimaryKeyRelatedField (source `workspace`).
+    pub workspace: uuid::Uuid,
+    /// `project`: PrimaryKeyRelatedField (source `project`).
+    pub project: uuid::Uuid,
+    /// `actor`: PrimaryKeyRelatedField (source `actor`).
+    pub actor: uuid::Uuid,
+    /// `actor_details`: UserLiteSerializer (source `actor`).
+    pub actor_details: Option<&'a crate::generated::space_user::UserLiteSerializer<'a>>,
+}
+
+impl<'a> IssueVoteListPublicSerializer<'a> {
+    /// `_readable_fields` order.
+    pub const FIELDS: &'static [&'static str] = &[
+        "issue",
+        "vote",
+        "workspace",
+        "project",
+        "actor",
+        "actor_details",
+    ];
+    /// `fields=` semantics of the base class this serializer inherits.
+    pub const MODE: crate::ser::FilterMode = crate::ser::FilterMode::None;
+}
+
+impl<'a> crate::ser::DrfSerialize for IssueVoteListPublicSerializer<'a> {
+    fn drf_write(
+        &self,
+        w: &mut crate::writer::DrfWriter,
+        ctx: &crate::ser::RenderCtx<'_>,
+    ) -> Result<(), crate::DrfError> {
+        let mut obj = w.begin_object();
+        if ctx.emits("issue", Self::MODE) {
+            obj.field_dyn("issue", ctx, &crate::fields::DrfUuid(self.issue))?;
+        }
+        if ctx.emits("vote", Self::MODE) {
+            obj.field_dyn("vote", ctx, &self.vote)?;
+        }
+        if ctx.emits("workspace", Self::MODE) {
+            obj.field_dyn("workspace", ctx, &crate::fields::DrfUuid(self.workspace))?;
+        }
+        if ctx.emits("project", Self::MODE) {
+            obj.field_dyn("project", ctx, &crate::fields::DrfUuid(self.project))?;
+        }
+        if ctx.emits("actor", Self::MODE) {
+            obj.field_dyn("actor", ctx, &crate::fields::DrfUuid(self.actor))?;
+        }
+        if ctx.emits("actor_details", Self::MODE) {
+            obj.field_nested_dyn(
+                "actor_details",
+                ctx,
+                self.actor_details
+                    .map(|value| value as &(dyn crate::ser::DrfSerialize + '_)),
+            )?;
+        }
+        ctx.expansions()
+            .write_injected(&mut obj, ctx, Self::FIELDS, Self::MODE)?;
+        obj.end();
+        Ok(())
+    }
+}
+
 /// `plane.space.serializer.issue.IssueVoteSerializer` (model: `db.IssueVote`).
 ///
 /// Fields are in DRF `_readable_fields` order, which is the

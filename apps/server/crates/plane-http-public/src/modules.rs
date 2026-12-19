@@ -18,20 +18,28 @@
 //! ## The writes
 //!
 //! `POST pr/modules/` and `PATCH pr/modules/{pk}/` use the generated
-//! `ModuleCreateSerializer`/`ModuleUpdateSerializer` tables. The create's
+//! `ModuleCreateSerializer`/`ModuleUpdateSerializer` tables. The shared
+//! `validate()` checks `module_view`, `start_date <= target_date` and
+//! `validate_range` (`plane/utils/date_range.py:25-35`), which on PATCH falls
+//! back to the stored dates for whichever key the body omits and skips the
+//! range check entirely when neither key is present. The create's
 //! duplicate-name guard raises DRF's four-key `{"id","code","error","message"}`
 //! body from `create()` (`serializers/module.py:88-100`); the PATCH's raises
 //! `{"error": …}` from `update()` (`:140-166`) and **rewrites every
 //! `module_members` row** when the body carries `members` (delete + insert).
-//! A PATCH response is the *update* serializer's eight writable fields, not
-//! `ModuleSerializer` (`api/views/module.py:500`).
+//! A PATCH response is the *update* serializer's readable fields — `name`,
+//! `description`, `start_date`, `target_date`, `status`, `lead`,
+//! `external_source`, `external_id`, `sort_order` (`members` is write-only) —
+//! not `ModuleSerializer` (`api/views/module.py:500`).
 //!
 //! `POST …/module-issues/` is the ported duplicate-instead-of-move bulk add:
 //! every requested issue is inserted with `ignore_conflicts=True` (an
 //! existing row in this module is a no-op, an issue in another module gets a
-//! second row) and the activity's `requested_data` carries the queryset repr
-//! `<SoftDeletionQuerySet [UUID('…')]>`. `DELETE …/module-issues/{issue_id}/`
-//! is H03 plus the cascade task.
+//! second row), then one `module.activity.created` is published per filtered
+//! issue with `requested_data={"module_id": str(module_id)}`,
+//! `issue_id`/`project_id` strings, `current_instance=None`,
+//! `notification=True` and `origin` last (`module.py:765-777`).
+//! `DELETE …/module-issues/{issue_id}/` is H03 plus the cascade task.
 //!
 //! ## The manual serializer
 //!
@@ -44,15 +52,12 @@
 //!
 //! ## Bugs ported as they are
 //!
-//! * **A bulk add never moves an existing row** (`module.py:740-753`): the
+//! * **A bulk add never moves an existing row** (`module.py:742-753`): the
 //!   membership test is `str(module_issue.issue_id) in issues`, where `issues`
 //!   is an `Issue.objects.filter(...).values_list("id")` queryset of `UUID`
 //!   objects. Comparing a string against UUIDs is always false, so an issue
 //!   already in another module gets a **second** `module_issues` row (the
-//!   partial unique index is on `(issue, module)`), and
-//!   `updated_module_issues` is always empty.
-//! * `requested_data` is `{"modules_list": str(issues)}` — the `repr` of that
-//!   queryset, `<QuerySet [UUID('…')]>` (`module.py:773`).
+//!   partial unique index is on `(issue, module)`).
 //! * The delete's permission check accepts only a project admin, not a
 //!   workspace admin (`module.py:548-556`), unlike the cycle delete.
 //! * `ModuleDetail.get`/`list` filter `archived_at IS NULL`; the write lookups
@@ -77,7 +82,7 @@ use plane_serializers::{
 use uuid::Uuid;
 
 use crate::common::page;
-use crate::common::render::RequestRender;
+use crate::common::render::{RequestRender, user_lite_context};
 use crate::cycles::{self, CycleRelations};
 use crate::issues;
 use crate::modules_queries as queries;
@@ -662,6 +667,7 @@ async fn render_modules(
     let requested = ctx.expand().unwrap_or_default();
     let relations = load_module_relations(ctx, modules, &requested).await?;
     let prepared = RequestRender::from_ctx(ctx);
+    let v1 = user_lite_context(ctx, client).await?;
     let mut body = Vec::with_capacity(modules.len() * 700 + 2);
     body.push(b'[');
     for (index, row) in modules.iter().enumerate() {
@@ -670,7 +676,10 @@ async fn render_modules(
         }
         let values = module_expansions(row, &relations, &requested);
         let expansions = Expansions::new(&requested, &values);
-        let render_ctx = prepared.render_ctx().with_expansions(expansions);
+        let render_ctx = prepared
+            .render_ctx()
+            .with_expansions(expansions)
+            .with_v1(v1);
         if lite {
             let value = ModuleLiteBody {
                 row,
@@ -699,10 +708,14 @@ async fn render_module(
     let members = member_ids(client, module.id).await?;
     let requested = ctx.expand().unwrap_or_default();
     let relations = load_module_relations(ctx, std::slice::from_ref(module), &requested).await?;
+    let v1 = user_lite_context(ctx, client).await?;
     let values = module_expansions(module, &relations, &requested);
     let expansions = Expansions::new(&requested, &values);
     let prepared = RequestRender::from_ctx(ctx);
-    let render_ctx = prepared.render_ctx().with_expansions(expansions);
+    let render_ctx = prepared
+        .render_ctx()
+        .with_expansions(expansions)
+        .with_v1(v1);
     if lite {
         let value = ModuleLiteBody {
             row: module,
@@ -957,6 +970,7 @@ struct ModuleWrite {
     members: Option<Vec<Uuid>>,
     external_source: Option<String>,
     external_id: Option<String>,
+    sort_order: Option<f64>,
 }
 
 fn module_write(values: &plane_http_app::write::Validated) -> Result<ModuleWrite, ViewError> {
@@ -970,14 +984,48 @@ fn module_write(values: &plane_http_app::write::Validated) -> Result<ModuleWrite
         members: values.uuid_list("members").map(<[Uuid]>::to_vec),
         external_source: values.text("external_source").map(str::to_owned),
         external_id: values.text("external_id").map(str::to_owned),
+        sort_order: values.float("sort_order"),
     })
 }
 
-/// `ModuleCreateSerializer.validate` (`api/serializers/module.py:60-81`).
+/// `validate_range(data, self.instance, "start_date", "target_date")`
+/// (`plane/utils/date_range.py:25-35`) over the write fields and the PATCH
+/// instance's stored dates. `None` instance dates means CREATE.
+fn date_range_rejected(
+    start_present: bool,
+    start: Option<NaiveDate>,
+    target_present: bool,
+    target: Option<NaiveDate>,
+    instance_dates: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
+) -> bool {
+    // An unrelated update must not be blocked by a range stored before the
+    // limit existed.
+    if instance_dates.is_some() && !start_present && !target_present {
+        return false;
+    }
+    let start = if start_present {
+        start
+    } else {
+        instance_dates.and_then(|(value, _)| value)
+    };
+    let target = if target_present {
+        target
+    } else {
+        instance_dates.and_then(|(_, value)| value)
+    };
+    matches!(
+        (start, target),
+        (Some(start), Some(target)) if plane_core::date_range::range_too_long(start, target)
+    )
+}
+
+/// `ModuleCreateSerializer.validate` (`api/serializers/module.py:60-84`).
 async fn validate_module_write(
     ctx: &ViewCtx<'_>,
     client: &Client,
     project_id: Uuid,
+    values: &plane_http_app::write::Validated,
+    instance_dates: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
     write: &mut ModuleWrite,
 ) -> Result<Option<ViewResponse>, ViewError> {
     // `Project.objects.get(id=project_id)` (`:64`): a miss is a
@@ -1001,6 +1049,20 @@ async fn validate_module_write(
     {
         return Ok(Some(cycles::non_field_errors(
             "Start date cannot exceed target date",
+        )));
+    }
+    // `validate_range(data, self.instance, "start_date", "target_date")`
+    // (`serializers/module.py:77`): an explicit `null` counts as a submitted
+    // key, and on PATCH an omitted key falls back to the stored date.
+    if date_range_rejected(
+        values.contains("start_date"),
+        write.start_date,
+        values.contains("target_date"),
+        write.target_date,
+        instance_dates,
+    ) {
+        return Ok(Some(cycles::non_field_errors(
+            &plane_core::date_range::range_error_message(),
         )));
     }
     // `if data.get("members", [])`: replace the list with the project members
@@ -1091,7 +1153,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         };
         let mut write = module_write(&values)?;
         if let Some(response) =
-            validate_module_write(ctx, client, params.project_id, &mut write).await?
+            validate_module_write(ctx, client, params.project_id, &values, None, &mut write).await?
         {
             return Ok(response);
         }
@@ -1217,7 +1279,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             .await
             .map_err(cycles::db_error)?
             .ok_or(ViewError::ObjectDoesNotExist)?;
-        let module = ModuleRow::from_plain_row(&row)?;
+        let mut module = ModuleRow::from_plain_row(&row)?;
         // `current_instance = json.dumps(ModuleSerializer(module).data, …)`
         // (`:461`), before the archived guard.
         let current_instance = plain_module_json(ctx, client, &module).await?;
@@ -1236,8 +1298,15 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             Err(errors) => return Ok(errors.into_response()),
         };
         let mut write = module_write(&values)?;
-        if let Some(response) =
-            validate_module_write(ctx, client, params.project_id, &mut write).await?
+        if let Some(response) = validate_module_write(
+            ctx,
+            client,
+            params.project_id,
+            &values,
+            Some((module.start_date, module.target_date)),
+            &mut write,
+        )
+        .await?
         {
             return Ok(response);
         }
@@ -1291,6 +1360,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
 
         // `super().update()`: assign the validated fields, then `save()`
         // (H01/H07).
+        let sort_order = write.sort_order.unwrap_or(module.sort_order);
         let update = queries::MODULE_UPDATE
             .prepare(client)
             .await
@@ -1323,6 +1393,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
                     } else {
                         module.lead
                     },
+                    &sort_order,
                     &if values.contains("external_source") {
                         write.external_source.clone()
                     } else {
@@ -1340,6 +1411,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
             )
             .await
             .map_err(cycles::integrity_or_unknown)?;
+        module.sort_order = sort_order;
 
         // The duplicate external id check (`:470-486`) reports the URL module's
         // id; it runs after `is_valid()` and before `save()` upstream, which
@@ -1382,15 +1454,15 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
     })
 }
 
-/// `ModuleUpdateSerializer(instance, …).data` after `save()`: the nine writable
-/// fields minus the write-only `members`, in `Meta.fields` order.
+/// `ModuleUpdateSerializer(instance, …).data` after `save()`: the nine readable
+/// fields (`members` is write-only), in `Meta.fields` order.
 fn render_module_update(
     write: &ModuleWrite,
     module: &ModuleRow,
     values: &plane_http_app::write::Validated,
 ) -> Result<Vec<u8>, ViewError> {
     use plane_serde::pyjson::{PyDict, PyStr, Value};
-    let mut obj = PyDict::with_capacity(8);
+    let mut obj = PyDict::with_capacity(9);
     obj.insert(
         PyStr::new("name"),
         Value::from(write.name.as_deref().unwrap_or(&module.name)),
@@ -1454,11 +1526,12 @@ fn render_module_update(
             })
             .map_or(Value::Null, Value::from),
     );
+    obj.insert(PyStr::new("sort_order"), Value::from(module.sort_order));
     plane_serde::to_vec(plane_serde::Dialect::Drf, &Value::Dict(obj))
         .map_err(|error| ViewError::Unknown(error.to_string()))
 }
 
-/// `ModuleIssueListCreateAPIEndpoint.post` (`api/views/module.py:719-790`).
+/// `ModuleIssueListCreateAPIEndpoint.post` (`api/views/module.py:722-782`).
 pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
         let params = cycles::params(ctx)?;
@@ -1501,14 +1574,12 @@ pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             .map(|row| row.try_get(0).map_err(cycles::db_error))
             .collect::<Result<_, _>>()?;
 
-        // The membership test is always false (`:740-753`): `issues` is a
+        // The membership test is always false (`:742-753`): `issues` is a
         // queryset of `UUID` objects and the probe is `str(module_issue.issue_id)
         // in issues`, so every requested issue becomes an INSERT — a duplicate
         // in this module is ignored by the partial unique index, an issue in
-        // another module gets a **second** row, and `updated_module_issues` is
-        // always empty.
+        // another module gets a **second** row.
         let now = plane_http_app::write::now();
-        let mut created: Vec<CreatedModuleIssue> = Vec::with_capacity(issues.len());
         for (index, issue_id) in issues.iter().enumerate() {
             let created_at = now + chrono::Duration::microseconds(index as i64);
             let row_id = Uuid::new_v4();
@@ -1529,58 +1600,29 @@ pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
                 )
                 .await
                 .map_err(cycles::integrity_or_unknown)?;
-            created.push(CreatedModuleIssue {
-                id: row_id,
-                created_at,
-                user_id: params.user_id,
-                project_id: params.project_id,
-                workspace_id: module.workspace,
-                module_id,
-                issue_id: *issue_id,
-            });
         }
 
-        // `requested_data = {"modules_list": str(issues)}` — the queryset's
-        // `repr`: `<SoftDeletionQuerySet [UUID('…'), …]>` (`:773`; the class is
-        // the `SoftDeletionQuerySet` `SoftDeletionManager.get_queryset`
-        // returns, `db/mixins.py:55-58`).
-        let repr = format!(
-            "<SoftDeletionQuerySet [{}]>",
-            issues
-                .iter()
-                .map(|id| format!("UUID('{id}')"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let requested =
-            plane_serde::pyjson::Value::Dict(plane_serde::pyjson::PyDict::from_iter([(
-                plane_serde::pyjson::PyStr::new("modules_list"),
-                plane_serde::pyjson::Value::from(repr),
-            )]));
-        let current = plane_serde::pyjson::Value::Dict(plane_serde::pyjson::PyDict::from_iter([
-            (
-                plane_serde::pyjson::PyStr::new("updated_module_issues"),
-                plane_serde::pyjson::Value::List(Vec::new()),
-            ),
-            (
-                plane_serde::pyjson::PyStr::new("created_module_issues"),
-                plane_serde::pyjson::Value::from(serialize_module_issues(&created)?),
-            ),
-        ]));
-        cycles::publish_issue_activity(
-            ctx,
-            cycles::ActivityShape::WithOrigin,
-            "module.activity.created",
-            cycles::django_dumps(&requested)?,
-            Some(cycles::django_dumps(&current)?),
-            None,
-            params.project_id,
-            params.user_id,
-            plane_http_app::write::now(),
-        )
-        .await?;
+        // One `module.activity.created` per filtered issue, in the queryset's
+        // `-created_at` order (`:765-777`): `issue_id` and `project_id` are
+        // strings, `current_instance` is `None`, `notification=True` and
+        // `origin` is last — the `ActivityShape::View` kwargs shape.
+        let requested_data = module_activity_requested_data(module_id)?;
+        for issue in &issues {
+            cycles::publish_issue_activity(
+                ctx,
+                cycles::ActivityShape::View,
+                "module.activity.created",
+                requested_data.clone(),
+                None,
+                Some(*issue),
+                params.project_id,
+                params.user_id,
+                Utc::now(),
+            )
+            .await?;
+        }
 
-        // `ModuleIssueSerializer(self.get_queryset(), many=True)` (`:787-790`).
+        // `ModuleIssueSerializer(self.get_queryset(), many=True)` (`:779-782`).
         let rows = client
             .query(
                 queries::MODULE_ISSUE_LIST_ROWS.sql,
@@ -1598,9 +1640,19 @@ pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
     })
 }
 
-/// `{"error": "Issues are required"}` (`module.py:727`).
+/// `{"error": "Issues are required"}` (`module.py:730`).
 fn issues_required() -> ViewResponse {
     cycles::error_body(400, "Issues are required")
+}
+
+/// `json.dumps({"module_id": str(module_id)})` for the module-issue create
+/// activity (`module.py:769`).
+fn module_activity_requested_data(module_id: Uuid) -> Result<String, ViewError> {
+    let requested = plane_serde::pyjson::Value::Dict(plane_serde::pyjson::PyDict::from_iter([(
+        plane_serde::pyjson::PyStr::new("module_id"),
+        plane_serde::pyjson::Value::from(module_id.to_string()),
+    )]));
+    cycles::django_dumps(&requested)
 }
 
 /// `if not len(issues)`: an unsized value is a `TypeError` (family 500), and
@@ -1616,70 +1668,6 @@ fn python_len_truthy(value: &plane_serde::pyjson::Value) -> bool {
         Py::List(items) => !items.is_empty(),
         Py::Dict(map) => map.iter().next().is_some(),
     }
-}
-
-/// One inserted `module_issues` row as `serializers.serialize("json", …)`
-/// renders it (`module.py:780`).
-struct CreatedModuleIssue {
-    id: Uuid,
-    created_at: DateTime<Utc>,
-    user_id: Uuid,
-    project_id: Uuid,
-    workspace_id: Uuid,
-    module_id: Uuid,
-    issue_id: Uuid,
-}
-
-fn serialize_module_issues(rows: &[CreatedModuleIssue]) -> Result<String, ViewError> {
-    use plane_http_app::write::django_serialize::{
-        DjangoField, DjangoObject, DjangoValue, django_serialize,
-    };
-    let objects: Vec<DjangoObject<'_>> = rows
-        .iter()
-        .map(|row| DjangoObject {
-            model: "db.moduleissue",
-            pk: row.id,
-            fields: vec![
-                DjangoField {
-                    name: "created_at",
-                    value: DjangoValue::DateTime(row.created_at),
-                },
-                DjangoField {
-                    name: "updated_at",
-                    value: DjangoValue::DateTime(row.created_at),
-                },
-                DjangoField {
-                    name: "created_by",
-                    value: DjangoValue::OptUuid(Some(row.user_id)),
-                },
-                DjangoField {
-                    name: "updated_by",
-                    value: DjangoValue::OptUuid(Some(row.user_id)),
-                },
-                DjangoField {
-                    name: "deleted_at",
-                    value: DjangoValue::OptDateTime(None),
-                },
-                DjangoField {
-                    name: "project",
-                    value: DjangoValue::Uuid(row.project_id),
-                },
-                DjangoField {
-                    name: "workspace",
-                    value: DjangoValue::Uuid(row.workspace_id),
-                },
-                DjangoField {
-                    name: "module",
-                    value: DjangoValue::Uuid(row.module_id),
-                },
-                DjangoField {
-                    name: "issue",
-                    value: DjangoValue::Uuid(row.issue_id),
-                },
-            ],
-        })
-        .collect();
-    django_serialize(&objects)
 }
 
 /// `ModuleIssueDetailAPIEndpoint.delete` (`api/views/module.py:925-949`).
@@ -2007,4 +1995,130 @@ pub fn delete<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             .map_err(cycles::db_error)?;
         Ok(ViewResponse::empty(204))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn date_range_validation_matches_validate_range() {
+        let start = day(2020, 1, 1);
+        let max_end = start + chrono::Duration::days(3661);
+        let too_far = start + chrono::Duration::days(3662);
+        // CREATE: both submitted dates are checked; one omitted is skipped.
+        assert!(!date_range_rejected(
+            true,
+            Some(start),
+            true,
+            Some(max_end),
+            None
+        ));
+        assert!(date_range_rejected(
+            true,
+            Some(start),
+            true,
+            Some(too_far),
+            None
+        ));
+        assert!(!date_range_rejected(true, Some(start), false, None, None));
+        // PATCH with neither key present skips the stored range entirely.
+        assert!(!date_range_rejected(
+            false,
+            None,
+            false,
+            None,
+            Some((Some(start), Some(too_far)))
+        ));
+        // PATCH submitting only one date falls back to the stored other date.
+        assert!(date_range_rejected(
+            true,
+            Some(start),
+            false,
+            None,
+            Some((None, Some(too_far)))
+        ));
+        assert!(date_range_rejected(
+            false,
+            None,
+            true,
+            Some(too_far),
+            Some((Some(start), None))
+        ));
+        // An explicit null is a submitted key, so it replaces the stored date.
+        assert!(!date_range_rejected(
+            true,
+            None,
+            false,
+            None,
+            Some((None, Some(too_far)))
+        ));
+    }
+
+    #[test]
+    fn module_activity_requested_data_matches_json_dumps() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        assert_eq!(
+            module_activity_requested_data(id).unwrap(),
+            r#"{"module_id": "11111111-2222-3333-4444-555555555555"}"#
+        );
+    }
+
+    fn plain_module(sort_order: f64) -> ModuleRow {
+        let epoch = DateTime::from_timestamp(0, 0).unwrap();
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        ModuleRow {
+            annotated: false,
+            id,
+            total_issues: 0,
+            cancelled_issues: 0,
+            completed_issues: 0,
+            started_issues: 0,
+            unstarted_issues: 0,
+            backlog_issues: 0,
+            created_at: epoch,
+            updated_at: epoch,
+            deleted_at: None,
+            name: "module".to_owned(),
+            description: "desc".to_owned(),
+            description_text: None,
+            description_html: None,
+            start_date: None,
+            target_date: None,
+            status: "planned".to_owned(),
+            view_props: None,
+            sort_order,
+            external_source: None,
+            external_id: None,
+            archived_at: None,
+            logo_props: None,
+            created_by: None,
+            updated_by: None,
+            project: id,
+            workspace: id,
+            lead: None,
+        }
+    }
+
+    /// `ModuleUpdateSerializer`'s readable fields now end with `sort_order`
+    /// (`plane/api/serializers/module.py:127-142`), rendered from the updated
+    /// instance.
+    #[test]
+    fn module_update_response_renders_sort_order_last() {
+        let row = plain_module(4242.5);
+        let body = render_module_update(
+            &ModuleWrite::default(),
+            &row,
+            &plane_http_app::write::Validated::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"name":"module","description":"desc","start_date":null,"target_date":null,"status":"planned","lead":null,"external_source":null,"external_id":null,"sort_order":4242.5}"#
+        );
+    }
 }

@@ -8,11 +8,14 @@
 //!
 //! 1. `crawl_work_item_link_title_and_favicon(url)` (`:113-159`):
 //!    * `safe_get(url, headers=UA)` — a **one-second** timeout, five re-validated
-//!      redirects, the browser UA (`:126`, `:77-99`; presets `LINK_TITLE`);
-//!    * `BeautifulSoup(response.content, "html.parser")`, the first `<title>`
-//!      with `.get_text().strip()` (`:135-136`); any `RequestException`,
+//!      redirects, the browser UA, `stream=True` (`:126`, `:72-111`; presets
+//!      `LINK_TITLE`);
+//!    * the page body is read with `read_capped_body(response,
+//!      MAX_TITLE_HTML_BYTES, MAX_BODY_READ_SECONDS)` (`:135-136`; 1 MiB /
+//!      10 s) and parsed with `BeautifulSoup(content, "html.parser")`; the
+//!      first `<title>` with `.get_text().strip()`; any `RequestException`,
 //!      `ValueError` or `RuntimeError` leaves the title `None` and still tries
-//!      the favicon (`:138-141`);
+//!      the favicon (`:138-143`);
 //!    * `fetch_and_encode_favicon` (`:201-241`): `find_favicon_url`
 //!      (`:161-198`) looks for `link[rel="icon"]`, `link[rel="shortcut icon"]`,
 //!      `link[rel="apple-touch-icon"]`, `link[rel="apple-touch-icon-precomposed"]`
@@ -20,9 +23,14 @@
 //!      validates the result; without a match it `HEAD`s `<scheme>://<netloc>/favicon.ico`
 //!      with a two-second timeout (`FAVICON_HEAD`); a missing favicon yields the
 //!      inline SVG constant `DEFAULT_FAVICON` (`:23`);
-//!    * the favicon body is `data:<content-type>;base64,<b64>` with the
-//!      response's `content-type` header or `image/x-icon` (`:228-236`);
-//!      any exception in this helper yields the default SVG (`:238-241`).
+//!    * the favicon body is read with `read_capped_body(response,
+//!      MAX_FAVICON_BYTES, MAX_BODY_READ_SECONDS)` (`:235-238`; 100 KiB /
+//!      10 s); a truncated body raises `ValueError` and falls back to the
+//!      default SVG; otherwise `data:<content-type>;base64,<b64>` with the
+//!      response's `content-type` header or `image/x-icon` (`:241-248`);
+//!      any exception in this helper yields the default SVG (`:250-255`).
+//!    * the task has a hard 30 second limit (`:262-268`), enforced around the
+//!      whole handler with `tokio::time::timeout`.
 //! 2. `IssueLink.objects.get(id=id)` (`:252-256`): a missing row logs and
 //!    returns — **not** an error. A malformed id raises `ValidationError`,
 //!    which is *outside* the try and fails the task.
@@ -49,6 +57,7 @@
 //! change.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use deadpool_postgres::Client;
@@ -74,6 +83,15 @@ const FAVICON_SELECTORS: [&str; 4] = [
     "apple-touch-icon",
     "apple-touch-icon-precomposed",
 ];
+
+/// Limits on what is read from a crawled page and its favicon
+/// (`work_item_link_task.py:71-74`).
+const MAX_TITLE_HTML_BYTES: usize = 1024 * 1024;
+const MAX_FAVICON_BYTES: usize = 100 * 1024;
+const MAX_BODY_READ_SECONDS: Duration = Duration::from_secs(10);
+
+/// Hard limit on the whole crawl (`work_item_link_task.py:263-268`).
+const CRAWL_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// Register the handler; the worker's registry owns the closure.
 pub fn register(registry: &mut TaskRegistry, context: Arc<TaskContext>) {
@@ -109,6 +127,22 @@ fn decode(payload: &serde_json::Value) -> Option<Crawl> {
 /// so it fails the job (no retry: `policy::DEAD_ON_FAILURE`). A missing
 /// `IssueLink` succeeds without writing.
 async fn handle(context: &TaskContext, job: JobContext) -> Result<(), HandlerError> {
+    match tokio::time::timeout(CRAWL_TIME_LIMIT, handle_inner(context, job)).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!(
+                target: "plane.tasks",
+                task = TASK,
+                "crawl_work_item_link_title exceeded its 30 second hard time limit"
+            );
+            Err(HandlerError::fatal(
+                "crawl_work_item_link_title exceeded its 30 second hard time limit",
+            ))
+        }
+    }
+}
+
+async fn handle_inner(context: &TaskContext, job: JobContext) -> Result<(), HandlerError> {
     let Some(crawl) = decode(&job.payload) else {
         return Err(HandlerError::fatal(
             "invalid crawl_work_item_link_title payload",
@@ -157,12 +191,25 @@ async fn save_metadata(client: &Client, id: Uuid, metadata: &Value) -> Result<()
 async fn crawl_metadata(engine: &HttpEngine, policy: &SsrfPolicy, url: &str) -> Value {
     let headers = OutboundRequest::new();
     let (source, final_url) = match engine
-        .fetch(&preset::LINK_TITLE, Method::GET, policy, url, &headers)
+        .fetch_stream(&preset::LINK_TITLE, Method::GET, policy, url, &headers)
         .await
     {
         Ok((response, final_url)) => {
-            let text = html::decode(response.bytes());
-            (Some(html::scan(&text)), final_url)
+            // A page larger than the cap is parsed up to the cap; a read error
+            // leaves the title unset but keeps `final_url` for favicon hrefs.
+            match response
+                .read_capped_body(MAX_TITLE_HTML_BYTES, MAX_BODY_READ_SECONDS)
+                .await
+            {
+                Ok((content, _)) => {
+                    let text = html::decode(&content);
+                    (Some(html::scan(&text)), final_url)
+                }
+                Err(error) => {
+                    tracing::warn!(target: "plane.tasks", task = TASK, error = %error, "link title read failed");
+                    (None, final_url)
+                }
+            }
         }
         Err(error) => {
             // `except requests.RequestException` / `(ValueError, RuntimeError)`:
@@ -195,7 +242,7 @@ async fn fetch_favicon(
     };
     let headers = OutboundRequest::new();
     match engine
-        .fetch(
+        .fetch_stream(
             &preset::FAVICON_GET,
             Method::GET,
             policy,
@@ -206,12 +253,34 @@ async fn fetch_favicon(
     {
         Ok((response, _)) => {
             // `response.headers.get("content-type", "image/x-icon")`.
-            let content_type = response.header("content-type").unwrap_or("image/x-icon");
-            let encoded = base64::engine::general_purpose::STANDARD.encode(response.bytes());
-            (
-                Some(favicon_url),
-                format!("data:{content_type};base64,{encoded}"),
-            )
+            let content_type = response
+                .header("content-type")
+                .unwrap_or("image/x-icon")
+                .to_string();
+            match response
+                .read_capped_body(MAX_FAVICON_BYTES, MAX_BODY_READ_SECONDS)
+                .await
+            {
+                Ok((content, false)) => {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&content);
+                    (
+                        Some(favicon_url),
+                        format!("data:{content_type};base64,{encoded}"),
+                    )
+                }
+                Ok((_, true)) => {
+                    tracing::warn!(
+                        target: "plane.tasks",
+                        task = TASK,
+                        "Favicon is too large or took too long to download"
+                    );
+                    (None, format!("data:image/svg+xml;base64,{DEFAULT_FAVICON}"))
+                }
+                Err(error) => {
+                    tracing::warn!(target: "plane.tasks", task = TASK, error = %error, "favicon read failed");
+                    (None, format!("data:image/svg+xml;base64,{DEFAULT_FAVICON}"))
+                }
+            }
         }
         Err(error) => {
             tracing::warn!(target: "plane.tasks", task = TASK, error = %error, "favicon fetch failed");
@@ -360,6 +429,112 @@ mod tests {
             })
         );
         assert_eq!(decode(&payload(serde_json::json!({"id": "bad"}))), None);
+    }
+
+    #[test]
+    fn the_crawl_caps_and_time_limit_match_python() {
+        assert_eq!(MAX_TITLE_HTML_BYTES, 1024 * 1024);
+        assert_eq!(MAX_FAVICON_BYTES, 100 * 1024);
+        assert_eq!(MAX_BODY_READ_SECONDS, Duration::from_secs(10));
+        assert_eq!(CRAWL_TIME_LIMIT, Duration::from_secs(30));
+    }
+
+    /// A page and favicon served from a local stub: an oversized page is
+    /// parsed only up to 1 MiB, and an oversized favicon falls back to the
+    /// default SVG after the 100 KiB cap
+    /// (`work_item_link_task.py:71-74,135-138,235-251`).
+    #[tokio::test]
+    async fn oversized_page_and_favicon_are_capped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let Ok(read) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request);
+                    let path = text
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, content_type, body): (&str, &str, Vec<u8>) = if path == "/big.ico"
+                    {
+                        ("200 OK", "image/png", vec![b'f'; MAX_FAVICON_BYTES * 3])
+                    } else if path == "/huge-page" {
+                        let mut body = b"<html><head><title>Docs</title><link rel=\"icon\" href=\"/big.ico\"></head><body>".to_vec();
+                        body.extend(std::iter::repeat_n(b' ', MAX_TITLE_HTML_BYTES * 2));
+                        body.extend_from_slice(b"</body></html>");
+                        ("200 OK", "text/html", body)
+                    } else if path == "/small.ico" {
+                        ("200 OK", "image/png", b"icon-bytes".to_vec())
+                    } else {
+                        (
+                                "200 OK",
+                                "text/html",
+                                b"<html><head><title>Docs</title><link rel=\"icon\" href=\"/small.ico\"></head></html>".to_vec(),
+                            )
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        let policy = plane_net::SsrfPolicy::new(
+            vec!["127.0.0.0/8".parse().expect("loopback v4 network")],
+            [],
+        );
+        let engine = HttpEngine::system();
+        let result = crawl_metadata(
+            &engine,
+            &policy,
+            &format!("http://127.0.0.1:{port}/huge-page"),
+        )
+        .await;
+        assert_eq!(result["title"], json!("Docs"));
+        assert_eq!(
+            result["favicon"],
+            json!(format!("data:image/svg+xml;base64,{DEFAULT_FAVICON}"))
+        );
+        assert_eq!(result["favicon_url"], Value::Null);
+
+        let small =
+            crawl_metadata(&engine, &policy, &format!("http://127.0.0.1:{port}/page")).await;
+        assert_eq!(small["title"], json!("Docs"));
+        let expected = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"icon-bytes")
+        );
+        assert_eq!(small["favicon"], json!(expected));
+        assert_eq!(
+            small["favicon_url"],
+            json!(format!("http://127.0.0.1:{port}/small.ico"))
+        );
+        server.abort();
     }
 
     #[test]

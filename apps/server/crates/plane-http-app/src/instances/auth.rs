@@ -19,17 +19,17 @@
 //!
 //! ## Gates and their order
 //!
-//! Sign-in: bot → inactive → password → instance-admin membership
-//! (`admin.py:309-399`). Sign-up: a global `InstanceAdmin.objects.exists()`
+//! Sign-in: account/bot (a missing account or a bot burns a hash so timing does
+//! not reveal existence) → password → inactive → instance-admin membership
+//! (`admin.py:333-399`). Sign-up: a global `InstanceAdmin.objects.exists()`
 //! pre-check, then `select_for_update` on the instance and the same check
 //! again — the GHSA-p548-28jp-wr4p fix (`admin.py:219-249`).
 //!
-//! ## Bugs ported as-is
+//! ## Behaviour ported as-is
 //!
-//! * `is_telemetry_enabled` arrives as the string `"True"`/`"False"` from the
-//!   admin UI and is assigned to a `BooleanField` before `save()`; a lowercase
-//!   `"false"` is a `ValidationError` inside a plain view → HTML 500
-//!   (`admin.py:252-260`).
+//! * `is_telemetry_enabled` from a form post is coerced to a real bool
+//!   (`"1"`, `"true"`, `"yes"`, `"on"`, case-insensitive) before it is assigned
+//!   to the BooleanField and put into the error payload (`admin.py:131-144`).
 //! * Sign-up's final `user.save()` rotates `users.token` because
 //!   `token_updated_at` was set one line earlier (`admin.py:252`); sign-in's
 //!   final `user.save()` rotates it too (`admin.py:389`).
@@ -127,25 +127,26 @@ fn sign_in<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
                 .field("email", email_payload);
             return error_redirect(ctx, &error);
         }
-        let email = email.trim().to_lowercase();
+        let email = python_strip(email).to_lowercase();
         if !plane_auth::auth_flow::email::validate_email(&email) {
             let error =
                 AuthFlowError::new(AuthErrorCode::InvalidAdminEmail).field("email", email.as_str());
             return error_redirect(ctx, &error);
         }
         let user = load_user_by_email(client, &email).await?;
+        // A missing account or a bot burns a hash so it takes as long as a
+        // wrong password, and both answer the same error so no account
+        // existence is disclosed (`admin.py:341-354`).
         let Some(mut user) = user else {
-            let error = AuthFlowError::new(AuthErrorCode::AdminUserDoesNotExist)
+            burn_password(password).await?;
+            let error = AuthFlowError::new(AuthErrorCode::AdminAuthenticationFailed)
                 .field("email", email.as_str());
             return error_redirect(ctx, &error);
         };
         if user.is_bot {
+            burn_password(password).await?;
             let error = AuthFlowError::new(AuthErrorCode::AdminAuthenticationFailed)
                 .field("email", email.as_str());
-            return error_redirect(ctx, &error);
-        }
-        if !user.is_active {
-            let error = AuthFlowError::new(AuthErrorCode::AdminUserDeactivated);
             return error_redirect(ctx, &error);
         }
         // `user.check_password` runs `django.contrib.auth.hashers.check_password`
@@ -174,6 +175,12 @@ fn sign_in<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
             client
                 .execute(&statement, &[&user.id, &user.password])
                 .await?;
+        }
+        // is_active is only revealed once the password is proven
+        // (`admin.py:370-378`).
+        if !user.is_active {
+            let error = AuthFlowError::new(AuthErrorCode::AdminUserDeactivated);
+            return error_redirect(ctx, &error);
         }
         let statement = client
             .prepare_cached(queries::INSTANCE_ADMIN_BY_INSTANCE_USER.sql)
@@ -235,13 +242,16 @@ fn sign_up<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
         let first_value = payload_value(first_raw, serde_json::Value::Bool(false));
         let last_value = payload_value(last_raw, serde_json::Value::String(String::new()));
         let company_value = payload_value(company_raw, serde_json::Value::String(String::new()));
-        let telemetry_value = payload_value(telemetry_raw, serde_json::Value::Bool(true));
+        // Form posts may send "true"/"false" strings; coerce to a real bool so
+        // assignment to `Instance.is_telemetry_enabled` does not 500 on save,
+        // and the error payload carries that bool (`admin.py:131-144`).
+        let telemetry_bool = telemetry_enabled(telemetry_raw);
+        let telemetry_value = serde_json::Value::Bool(telemetry_bool);
         let email = email_raw.unwrap_or("");
         let password = params.get("password").unwrap_or("");
         let first_name = first_raw.unwrap_or("");
         let last_name = last_raw.unwrap_or("");
         let company_name = company_raw.unwrap_or("");
-        let telemetry = telemetry_raw.unwrap_or("True");
 
         let Some(instance) = instance_first(client).await? else {
             let error = AuthFlowError::new(AuthErrorCode::InstanceNotConfigured);
@@ -260,7 +270,7 @@ fn sign_up<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
                 .field("is_telemetry_enabled", telemetry_value.clone());
             return error_redirect(ctx, &error);
         }
-        let email = email.trim().to_lowercase();
+        let email = python_strip(email).to_lowercase();
         if !plane_auth::auth_flow::email::validate_email(&email) {
             let error = AuthFlowError::new(AuthErrorCode::InvalidAdminEmail)
                 .field("email", email.as_str())
@@ -293,7 +303,6 @@ fn sign_up<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
             return error_redirect(ctx, &error);
         }
 
-        let telemetry_bool = django_bool_value(telemetry)?;
         let password_hash = make_password_async(Some(password.to_string()))
             .await
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
@@ -530,17 +539,32 @@ async fn instance_admin_exists_transaction(
     Ok(row.get(0))
 }
 
-/// `BooleanField.to_python` (`django/db/models/fields/__init__.py`): exactly
-/// `"t"/"True"/"1"` and `"f"/"False"/"0"`; a lowercase `"true"` is the
-/// `ValidationError` a plain view answers with a 500.
-fn django_bool_value(value: &str) -> Result<bool, ViewError> {
-    match value {
-        "t" | "True" | "1" => Ok(true),
-        "f" | "False" | "0" => Ok(false),
-        other => Err(ViewError::Unknown(format!(
-            "ValidationError: ['“{other}” value must be either True or False.']"
-        ))),
+/// `URL/forms`' `str(value).strip().lower() in {"1", "true", "yes", "on"}`
+/// with the missing-key default `True` (`admin.py:135-144`).
+fn telemetry_enabled(raw: Option<&str>) -> bool {
+    match raw {
+        None => true,
+        Some(value) => matches!(
+            python_strip(value).to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
     }
+}
+
+/// Python's `str.strip()`: `str.isspace()` includes U+001C..U+001F.
+fn python_strip(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    })
+}
+
+/// Burn one default password hash for an unknown or bot account so the
+/// response time does not disclose existence (`admin.py:343-344`).
+async fn burn_password(password: &str) -> Result<(), ViewError> {
+    make_password_async(Some(password.to_string()))
+        .await
+        .map(|_| ())
+        .map_err(|error| ViewError::Unknown(error.to_string()))
 }
 
 async fn insert_user(client: &deadpool_postgres::Client, user: &User) -> Result<(), ViewError> {
@@ -800,4 +824,29 @@ async fn save_user_tx(client: &deadpool_postgres::Client, user: User) -> Result<
         )
         .await?;
     Ok(user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_flag_is_coerced_to_a_real_bool() {
+        // Missing key defaults to Python `True`.
+        assert!(telemetry_enabled(None));
+        for truthy in ["1", "true", "True", "TRUE", "yes", "on", " on "] {
+            assert!(telemetry_enabled(Some(truthy)), "{truthy:?}");
+        }
+        for falsy in ["0", "false", "False", "no", "off", "", "garbage"] {
+            assert!(!telemetry_enabled(Some(falsy)), "{falsy:?}");
+        }
+    }
+
+    #[test]
+    fn python_strip_matches_cpythons_whitespace_classes() {
+        assert_eq!(python_strip(" a@b "), "a@b");
+        assert_eq!(python_strip("\u{1c}a@b\u{1f}"), "a@b");
+        assert_eq!(python_strip("\u{a0}a@b\u{3000}"), "a@b");
+        assert_eq!(python_strip("a\u{200b}b"), "a\u{200b}b");
+    }
 }

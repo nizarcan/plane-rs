@@ -57,11 +57,11 @@ fn recorded() -> Vec<(&'static Query, &'static str)> {
             "SELECT \"labels\".\"id\" AS \"pk\" FROM \"labels\" \
              WHERE (\"labels\".\"deleted_at\" IS NULL AND \"labels\".\"id\" IN ($1))",
         ),
-        // The model `parent` field uses `Issue.issue_objects`
-        // (`IssueManager`): triage, archived, draft and archived-project rows
-        // are all `does_not_exist` here.
+        // `IssueCreateSerializer` no longer has writable `parent`/`state`
+        // fields (they are written through `parent_id`/`state_id` only), so
+        // the model-FK lookups live on the draft serializer instead.
         (
-            &issue_create_serializer::PK_PARENT,
+            &draft_issue_create_serializer::PK_PARENT,
             "SELECT \"issues\".\"id\" AS \"pk\" FROM \"issues\" \
              LEFT OUTER JOIN \"states\" ON (\"issues\".\"state_id\" = \"states\".\"id\") \
              INNER JOIN \"projects\" ON (\"issues\".\"project_id\" = \"projects\".\"id\") \
@@ -72,10 +72,8 @@ fn recorded() -> Vec<(&'static Query, &'static str)> {
              AND NOT (\"issues\".\"is_draft\") \
              AND \"issues\".\"id\" = $1)",
         ),
-        // The model `state` field uses `State.objects` (`StateManager`):
-        // soft-deleted and triage states are `does_not_exist`.
         (
-            &issue_create_serializer::PK_STATE,
+            &draft_issue_create_serializer::PK_STATE,
             "SELECT \"states\".\"id\" AS \"pk\" FROM \"states\" \
              WHERE (\"states\".\"deleted_at\" IS NULL \
              AND NOT (\"states\".\"group\" = 'triage') AND \"states\".\"id\" = $1)",
@@ -154,7 +152,7 @@ fn generated_pk_sql_matches_django() {
 /// `id = $1` are the whole point of the change; keep them visible in one place.
 #[test]
 fn manager_predicates_are_present() {
-    let parent = issue_create_serializer::PK_PARENT.sql;
+    let parent = draft_issue_create_serializer::PK_PARENT.sql;
     for predicate in [
         "\"states\".\"group\" = 'triage'",
         "\"issues\".\"archived_at\" IS NOT NULL",
@@ -167,7 +165,7 @@ fn manager_predicates_are_present() {
             "Issue.issue_objects lookup is missing {predicate}: {parent}"
         );
     }
-    let state = issue_create_serializer::PK_STATE.sql;
+    let state = draft_issue_create_serializer::PK_STATE.sql;
     assert!(state.contains("\"states\".\"group\" = 'triage'"));
     // `state_id` must not: its queryset is `State.all_state_objects`.
     assert!(

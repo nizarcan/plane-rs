@@ -366,48 +366,6 @@ pub(super) fn python_int(value: &Json) -> Result<i64, ViewError> {
     }
 }
 
-/// `json_equals_int` for the two role-list membership tests
-/// (`25.0 in [5, 15]` is true in Python).
-fn role_is(role: Option<&Json>, value: i64) -> bool {
-    match role {
-        Some(Json::Int(number)) => number.as_i64() == Some(value),
-        Some(Json::Float(number)) => *number == value as f64,
-        _ => false,
-    }
-}
-
-/// `ProjectMember.role` as the smallint the INSERT/UPDATE binds.
-///
-/// A `NULL` is left to the database (Django's `IntegrityError` → the family
-/// 400); a value Postgres cannot cast is a 500.
-///
-/// # Errors
-///
-/// 500 when the value cannot be a `smallint`.
-pub(super) fn role_value(value: Option<&Json>) -> Result<Option<i16>, ViewError> {
-    match value {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Int(number)) => number
-            .as_i64()
-            .and_then(|value| i16::try_from(value).ok())
-            .map(Some)
-            .ok_or_else(|| ViewError::Unknown("smallint out of range".to_string())),
-        Some(Json::Str(text)) => text
-            .as_str()
-            .and_then(|text| text.trim().parse::<i16>().ok())
-            .map(Some)
-            .ok_or_else(|| {
-                ViewError::Unknown("invalid input syntax for type smallint".to_string())
-            }),
-        Some(Json::Float(_)) | Some(Json::Bool(_)) | Some(Json::List(_)) | Some(Json::Dict(_)) => {
-            Err(ViewError::Unknown(
-                "column \"role\" is of type smallint but the expression has another type"
-                    .to_string(),
-            ))
-        }
-    }
-}
-
 /// `ProjectMemberViewSet.create` (`plane/app/views/project/member.py:71-162`).
 pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move {
@@ -421,71 +379,101 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         let client = client(ctx)?;
 
         let data = ctx.data()?;
-        let members: Vec<&Json> = match body_value(data, "members")? {
-            None => Vec::new(),
-            Some(RawValue::Json(value)) if !truthy(value) => Vec::new(),
-            Some(RawValue::Json(Json::List(items))) => items.iter().collect(),
-            // `len()`/iteration of a non-list is either a `TypeError` (numbers)
-            // or an `AttributeError` (`str`/`dict` entries have no `.get`).
-            Some(RawValue::Json(_)) => {
+        let members_value = body_value(data, "members")?;
+
+        // `Project.objects.get(...)` runs before the empty check
+        // (`member.py:86-96`).
+        let (_, workspace_id) = lookup_project(client, slug, project_id).await?;
+
+        let members: Vec<&Json> = match members_value {
+            None => return fail(400, "At least one member is required"),
+            Some(RawValue::Json(Json::List(items))) => {
+                if items.is_empty() {
+                    return fail(400, "At least one member is required");
+                }
+                items.iter().collect()
+            }
+            Some(RawValue::Json(Json::Str(text))) => {
+                let empty = text.as_str().is_none_or(str::is_empty);
+                if empty {
+                    return fail(400, "At least one member is required");
+                }
+                return fail(400, "Invalid member");
+            }
+            Some(RawValue::Json(Json::Dict(map))) => {
+                if map.is_empty() {
+                    return fail(400, "At least one member is required");
+                }
+                return fail(400, "Invalid member");
+            }
+            Some(RawValue::Json(Json::Null)) => {
                 return Err(ViewError::Unknown(
-                    "TypeError/AttributeError: members is not a list of objects".to_string(),
+                    "TypeError: object of type 'NoneType' has no len()".to_string(),
                 ));
             }
-            Some(RawValue::Text("")) => Vec::new(),
-            Some(RawValue::Text(_)) => {
+            Some(RawValue::Json(Json::Bool(_))) => {
                 return Err(ViewError::Unknown(
-                    "AttributeError: 'str' object has no attribute 'get'".to_string(),
+                    "TypeError: object of type 'bool' has no len()".to_string(),
                 ));
+            }
+            Some(RawValue::Json(Json::Int(_))) => {
+                return Err(ViewError::Unknown(
+                    "TypeError: object of type 'int' has no len()".to_string(),
+                ));
+            }
+            Some(RawValue::Json(Json::Float(_))) => {
+                return Err(ViewError::Unknown(
+                    "TypeError: object of type 'float' has no len()".to_string(),
+                ));
+            }
+            Some(RawValue::Text(text)) => {
+                if text.is_empty() {
+                    return fail(400, "At least one member is required");
+                }
+                return fail(400, "Invalid member");
             }
         };
 
-        // `Project.objects.get(...)` runs before the empty check
-        // (`member.py:89-96`).
-        let (_, workspace_id) = lookup_project(client, slug, project_id).await?;
-        if members.is_empty() {
-            return fail(400, "At least one member is required");
-        }
-
-        // `{member.get("member_id"): member.get("role") for member in members}`
-        // — first-occurrence order, last role wins. A non-hashable key is a
-        // `TypeError` (500).
-        let mut member_roles: Vec<(Key, Option<&Json>)> = Vec::with_capacity(members.len());
+        // One entry per member, each with a real integer role: bulk_create /
+        // bulk_update skip model validation (`member.py:98-125`).
+        let mut member_roles: Vec<(Uuid, i16)> = Vec::with_capacity(members.len());
         for entry in &members {
             let Some(entry) = entry.as_dict() else {
-                return Err(ViewError::Unknown(
-                    "AttributeError: a member entry is not an object".to_string(),
-                ));
+                return fail(400, "Invalid member");
             };
-            let key = match entry.get("member_id") {
-                None => Key::Null,
-                Some(value) => Key::from_json(value)?,
+            let member_id = match entry.get("member_id") {
+                Some(Json::Str(text)) => {
+                    match text.as_str().and_then(|text| Uuid::parse_str(text).ok()) {
+                        Some(id) => id,
+                        None => return fail(400, "Invalid member_id"),
+                    }
+                }
+                _ => return fail(400, "Invalid member_id"),
             };
-            let role = entry.get("role");
-            match member_roles
-                .iter_mut()
-                .find(|(existing, _)| *existing == key)
-            {
-                Some((_, existing_role)) => *existing_role = role,
-                None => member_roles.push((key, role)),
+            let role = match entry.get("role") {
+                None => 5,
+                Some(Json::Int(number)) => match number.as_i64() {
+                    Some(role @ (5 | 15 | 20)) => role as i16,
+                    _ => return fail(400, "Invalid role"),
+                },
+                Some(_) => return fail(400, "Invalid role"),
+            };
+            if member_roles.iter().any(|(seen, _)| *seen == member_id) {
+                return fail(400, "Each member can only be added once");
             }
+            member_roles.push((member_id, role));
         }
 
-        // The workspace-role guard, in the dict's order (`member.py:98-115`).
-        for (key, role) in &member_roles {
-            let member_id = key.uuid().map_err(|error| match error {
-                KeyProblem::NotFound => ViewError::ObjectDoesNotExist,
-                KeyProblem::Validation => ViewError::Validation,
-                KeyProblem::Unknown(message) => ViewError::Unknown(message),
-            })?;
-            let workspace_role = workspace_role(client, slug, member_id).await?;
-            if workspace_role == ROLE_ADMIN && (role_is(*role, 5) || role_is(*role, 15)) {
+        // The workspace-role guard, in the dict's order (`member.py:127-142`).
+        for (member_id, role) in &member_roles {
+            let workspace_role = workspace_role(client, slug, *member_id).await?;
+            if workspace_role == ROLE_ADMIN && (*role == ROLE_GUEST || *role == ROLE_MEMBER) {
                 return fail(
                     400,
                     "You cannot add a user with role lower than the workspace role",
                 );
             }
-            if workspace_role == ROLE_GUEST && (role_is(*role, 15) || role_is(*role, 20)) {
+            if workspace_role == ROLE_GUEST && (*role == ROLE_MEMBER || *role == ROLE_ADMIN) {
                 return fail(
                     400,
                     "You cannot add a user with role higher than the workspace role",
@@ -493,12 +481,25 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             }
         }
 
-        let member_ids: Vec<Uuid> = member_roles
-            .iter()
-            .filter_map(|(key, _)| key.valid_uuid())
-            .collect();
+        // Like partial_update: an active member whose role is equal to or
+        // higher than the requester's cannot have it changed here, unless the
+        // requester is a workspace admin (`member.py:144-166`).
+        let is_workspace_admin = client
+            .query_opt(queries::WORKSPACE_MEMBER_ROLE.sql, &[&slug, &user_id])
+            .await?
+            .is_some_and(|row| row.get::<_, i16>(1) == ROLE_ADMIN);
+        let requester_role: Option<i16> = client
+            .query_opt(
+                queries::PROJECT_MEMBER_SELF.sql,
+                &[&project_id, &user_id, &slug],
+            )
+            .await?
+            .map(|row| row.get(1));
 
-        // Reactivate every existing membership, then `bulk_update` the role.
+        let member_ids: Vec<Uuid> = member_roles.iter().map(|(id, _)| *id).collect();
+
+        // Update roles in the members array based on the member_roles dictionary
+        // and set is_active to True.
         let statement = queries::PROJECT_MEMBERS_FOR_UPDATE.prepare(client).await?;
         let existing = client
             .query(&statement, &[&project_id, &member_ids])
@@ -510,28 +511,36 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             for row in &existing {
                 let row_id: Uuid = row.get(0);
                 let row_member: Uuid = row.get(1);
-                // `member_roles[str(project_member.member_id)]`: a canonical
-                // UUID string only; any other spelling is a `KeyError` (500).
-                let key = Key::Str(row_member.to_string());
-                let role = member_roles
+                let row_role: i16 = row.get(2);
+                let row_active: bool = row.get(3);
+                let new_role = member_roles
                     .iter()
-                    .find(|(existing, _)| *existing == key)
+                    .find(|(id, _)| *id == row_member)
                     .map(|(_, role)| *role)
                     .ok_or_else(|| {
                         ViewError::Unknown(
                             "KeyError: membership is not in member_roles".to_string(),
                         )
                     })?;
-                let role = role_value(role)?;
+                if !is_workspace_admin
+                    && row_active
+                    && row_role != new_role
+                    && requester_role.is_none_or(|requester| row_role >= requester)
+                {
+                    return fail(
+                        400,
+                        "You cannot update the role of a member with a role equal to or higher than your own",
+                    );
+                }
                 client
-                    .execute(&update, &[&role, &row_id])
+                    .execute(&update, &[&new_role, &row_id])
                     .await
                     .map_err(db_error)?;
             }
         }
 
         // `MIN(sort_order)` per member, from the workspace
-        // (`member.py:134-142`).
+        // (`member.py:168-176`).
         let statement = queries::PROJECT_USER_PROPERTY_MIN.prepare(client).await?;
         let rows = client.query(&statement, &[&slug, &member_ids]).await?;
         let mut sort_orders = std::collections::HashMap::with_capacity(rows.len());
@@ -541,42 +550,21 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             sort_orders.insert(user_id, min);
         }
 
-        // Every entry in the request list becomes one membership and one
-        // property, in request order (`member.py:144-160`).
-        let mut new_members = Vec::with_capacity(members.len());
-        for entry in &members {
-            let entry = entry.as_dict().ok_or_else(|| {
-                ViewError::Unknown("AttributeError: a member entry is not an object".to_string())
-            })?;
-            let key = match entry.get("member_id") {
-                None => Key::Null,
-                Some(value) => Key::from_json(value)?,
-            };
-            let role = match entry.get("role") {
-                None => Some(5),
-                Some(value) => role_value(Some(value))?,
-            };
-            new_members.push((key.valid_uuid(), role));
-        }
-
-        for (member_id, role) in &new_members {
+        // Every distinct member becomes one membership and one property
+        // (`member.py:178-202`).
+        for (member_id, role) in &member_roles {
             insert_project_member(
                 client,
                 project_id,
                 workspace_id,
-                *member_id,
-                *role,
+                Some(*member_id),
+                Some(*role),
                 None,
                 write::now(),
             )
             .await?;
         }
-        for (member_id, _) in &new_members {
-            let Some(member_id) = member_id else {
-                // The workspace-role guard already answered 404 for a null
-                // key; a property row cannot exist without a user.
-                continue;
-            };
+        for (member_id, _) in &member_roles {
             let sort_order = sort_orders
                 .get(member_id)
                 .copied()
@@ -643,66 +631,6 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         let body = render_list(&serializers, &RenderCtx::full(&timezone))?;
         Ok(ViewResponse::raw(201, APPLICATION_JSON, body))
     })
-}
-
-/// A Python dict key: the raw `member_id` the request used.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Key {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(u64),
-    Str(String),
-}
-
-impl Key {
-    fn from_json(value: &Json) -> Result<Self, ViewError> {
-        match value {
-            Json::Null => Ok(Self::Null),
-            Json::Bool(value) => Ok(Self::Bool(*value)),
-            Json::Int(value) => value
-                .as_i64()
-                .map(Self::Int)
-                .ok_or_else(|| ViewError::Unknown("unhashable int key".to_string())),
-            Json::Float(value) => Ok(Self::Float(value.to_bits())),
-            Json::Str(value) => Ok(Self::Str(
-                value
-                    .as_str()
-                    .ok_or_else(|| ViewError::Unknown("a lone-surrogate key".to_string()))?
-                    .to_owned(),
-            )),
-            Json::List(_) | Json::Dict(_) => Err(ViewError::Unknown(
-                "TypeError: unhashable type: 'list'".to_string(),
-            )),
-        }
-    }
-
-    /// The `WorkspaceMember.objects.get(member=…)` value.
-    ///
-    /// `None`/non-strings never match a row (`member` is NOT NULL), a string
-    /// that is not a UUID is Django's `ValidationError` (400).
-    fn uuid(&self) -> Result<Uuid, KeyProblem> {
-        match self {
-            Self::Null => Err(KeyProblem::NotFound),
-            Self::Str(text) => Uuid::parse_str(text).map_err(|_| KeyProblem::Validation),
-            Self::Bool(_) | Self::Int(_) | Self::Float(_) => Err(KeyProblem::Unknown(
-                "AttributeError: a UUID field cannot be built from a number".to_string(),
-            )),
-        }
-    }
-
-    fn valid_uuid(&self) -> Option<Uuid> {
-        match self {
-            Self::Str(text) => Uuid::parse_str(text).ok(),
-            _ => None,
-        }
-    }
-}
-
-enum KeyProblem {
-    NotFound,
-    Validation,
-    Unknown(String),
 }
 
 /// `ProjectMemberViewSet.partial_update` (`member.py:221-297`).

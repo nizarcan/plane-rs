@@ -428,16 +428,29 @@ plane_query! {
 }
 
 plane_query! {
-    /// `FileAsset.objects.get(workspace_id=…, project_id=…, pk=…,
-    /// entity_type__in=[ISSUE_DESCRIPTION, COMMENT_DESCRIPTION])`
-    /// (`plane/space/views/asset.py:57-65`).
+    /// The public asset `GET` lookup (`plane/space/views/asset.py:67-105`):
     ///
-    /// `FileAsset.objects` is `SoftDeletionManager` (`plane/db/mixins.py:57`),
-    /// so a soft-deleted asset is a miss. A miss is
-    /// `FileAsset.DoesNotExist` → the family 404 body, **not** the view's own
-    /// `{"error": …}` (`PUBLIC_INSTANCES.md` §5).
+    /// ```python
+    /// visible_issues = Issue.issue_objects.filter(
+    ///     project_id=deploy_board.project_id, workspace_id=deploy_board.workspace_id
+    /// ).values("id")
+    /// visible = Q(entity_type=ISSUE_DESCRIPTION, issue_id__in=visible_issues) | Q(
+    ///     entity_type=COMMENT_DESCRIPTION,
+    ///     comment__access="EXTERNAL",
+    ///     comment__issue_id__in=visible_issues,
+    /// )
+    /// if request.user.is_authenticated:
+    ///     visible |= Q(entity_type=COMMENT_DESCRIPTION, comment__isnull=True, created_by=request.user)
+    /// asset = FileAsset.objects.filter(visible, workspace_id=…, project_id=…, pk=pk).first()
+    /// ```
     ///
-    /// Bind order: `$1` workspace id, `$2` project id, `$3` asset id.
+    /// `Issue.issue_objects` is inlined (the four manager exclusions) and the
+    /// comment join is a plain `issue_comments` lookup without its manager, as
+    /// Django renders `comment__access`/`comment__issue_id`. A miss is the
+    /// view's own 404 body now (`.first()` rather than `.get()`).
+    ///
+    /// Bind order: `$1` workspace id, `$2` project id, `$3` asset id, `$4`
+    /// viewer id (`NULL` when anonymous).
     FILE_ASSET_FOR_BOARD = "public_file_asset_for_board",
     "SELECT a.\"created_at\", a.\"updated_at\", a.\"created_by_id\", \
      a.\"updated_by_id\", a.\"deleted_at\", a.\"id\", a.\"attributes\", a.\"asset\", \
@@ -448,7 +461,36 @@ plane_query! {
      FROM file_assets a \
      WHERE a.\"deleted_at\" IS NULL AND a.\"workspace_id\" = $1 \
        AND a.\"project_id\" = $2 AND a.\"id\" = $3 \
-       AND a.\"entity_type\" IN ('ISSUE_DESCRIPTION', 'COMMENT_DESCRIPTION') \
+       AND ( \
+         (a.\"entity_type\" = 'ISSUE_DESCRIPTION' AND a.\"issue_id\" IN ( \
+           SELECT i.\"id\" FROM issues i \
+           WHERE i.\"project_id\" = $2 AND i.\"workspace_id\" = $1 \
+             AND (i.\"deleted_at\" IS NULL) \
+             AND (NOT (EXISTS (SELECT 1 FROM \"states\" WHERE \"states\".\"id\" = i.\"state_id\" \
+               AND \"states\".\"group\" = 'triage' AND \"states\".\"group\" IS NOT NULL))) \
+             AND (NOT ((i.\"archived_at\" IS NOT NULL))) \
+             AND (NOT (EXISTS (SELECT 1 FROM \"projects\" WHERE \"projects\".\"id\" = i.\"project_id\" \
+               AND \"projects\".\"archived_at\" IS NOT NULL))) \
+             AND (NOT ((i.\"is_draft\"))) \
+         )) \
+         OR (a.\"entity_type\" = 'COMMENT_DESCRIPTION' AND EXISTS ( \
+           SELECT 1 FROM issue_comments c \
+           WHERE c.\"id\" = a.\"comment_id\" AND c.\"access\" = 'EXTERNAL' \
+             AND c.\"issue_id\" IN ( \
+               SELECT i.\"id\" FROM issues i \
+               WHERE i.\"project_id\" = $2 AND i.\"workspace_id\" = $1 \
+                 AND (i.\"deleted_at\" IS NULL) \
+                 AND (NOT (EXISTS (SELECT 1 FROM \"states\" WHERE \"states\".\"id\" = i.\"state_id\" \
+                   AND \"states\".\"group\" = 'triage' AND \"states\".\"group\" IS NOT NULL))) \
+                 AND (NOT ((i.\"archived_at\" IS NOT NULL))) \
+                 AND (NOT (EXISTS (SELECT 1 FROM \"projects\" WHERE \"projects\".\"id\" = i.\"project_id\" \
+                   AND \"projects\".\"archived_at\" IS NOT NULL))) \
+                 AND (NOT ((i.\"is_draft\"))) \
+             ) \
+         )) \
+         OR ($4::uuid IS NOT NULL AND a.\"entity_type\" = 'COMMENT_DESCRIPTION' \
+           AND a.\"comment_id\" IS NULL AND a.\"created_by_id\" = $4) \
+       ) \
      LIMIT 1",
     [
         ("created_at", Timestamptz),
@@ -492,7 +534,7 @@ plane_query! {
     /// `$4` caller id (`NULL` when anonymous), `$5` comment id, `$6`
     /// `issue__id` filter, `$7` `workspace__id` filter.
     PUBLIC_COMMENTS = "public_comments",
-    "SELECT c.created_at, c.updated_at, c.created_by_id, c.updated_by_id, c.deleted_at, c.id, c.project_id, c.workspace_id, c.comment_stripped, c.comment_json, c.comment_html, c.description_id, c.attachments, c.issue_id, c.actor_id, c.access, c.external_source, c.external_id, c.edited_at, c.parent_id, i.id, i.name, i.description_json, i.description_html, i.priority, i.start_date, i.target_date, i.sequence_id, i.sort_order, i.is_draft, pj.id, pj.identifier, pj.name, pj.cover_image, pj.logo_props, pj.description, pca.id, pca.entity_type, pca.project_id, pca.issue_id, pcaw.slug, w.name, w.slug, w.id, w.logo, wla.id, wla.entity_type, wla.project_id, wla.issue_id, wlaw.slug, u.id, u.first_name, u.last_name, u.avatar, u.is_bot, u.display_name, ua.id, ua.entity_type, ua.project_id, ua.issue_id, uaw.slug, EXISTS (SELECT 1 FROM project_members m2 WHERE m2.deleted_at IS NULL AND m2.is_active AND m2.member_id = $4 AND m2.project_id = $2 AND m2.workspace_id = $1) AS is_member FROM issue_comments c INNER JOIN issues i ON i.id = c.issue_id INNER JOIN projects pj ON pj.id = c.project_id INNER JOIN workspaces w ON w.id = c.workspace_id LEFT JOIN file_assets pca ON pca.id = pj.cover_image_asset_id LEFT JOIN workspaces pcaw ON pcaw.id = pca.workspace_id LEFT JOIN file_assets wla ON wla.id = w.logo_asset_id LEFT JOIN workspaces wlaw ON wlaw.id = wla.workspace_id LEFT JOIN users u ON u.id = c.actor_id LEFT JOIN file_assets ua ON ua.id = u.avatar_asset_id LEFT JOIN workspaces uaw ON uaw.id = ua.workspace_id WHERE c.deleted_at IS NULL AND c.workspace_id = $1 AND c.project_id = $2 AND c.issue_id = $3 AND c.access = 'EXTERNAL' AND ($5::uuid IS NULL OR c.id = $5) AND ($6::uuid IS NULL OR c.issue_id = $6) AND ($7::uuid IS NULL OR c.workspace_id = $7) ORDER BY c.created_at ASC",
+    "SELECT c.created_at, c.updated_at, c.created_by_id, c.updated_by_id, c.deleted_at, c.id, c.project_id, c.workspace_id, c.comment_stripped, c.comment_json, c.comment_html, c.description_id, c.attachments, c.issue_id, c.actor_id, c.access, c.external_source, c.external_id, c.edited_at, c.parent_id, i.id, i.name, i.description_json, i.description_html, i.priority, i.start_date, i.target_date, i.sequence_id, i.sort_order, i.is_draft, pj.id, pj.identifier, pj.name, pj.cover_image, pj.logo_props, pj.description, pca.id, pca.entity_type, pca.project_id, pca.issue_id, pcaw.slug, w.name, w.slug, w.id, w.logo, wla.id, wla.entity_type, wla.project_id, wla.issue_id, wlaw.slug, u.id, u.first_name, u.last_name, u.avatar, u.is_bot, u.display_name, ua.id, ua.entity_type, ua.project_id, ua.issue_id, uaw.slug, EXISTS (SELECT 1 FROM project_members m2 WHERE m2.deleted_at IS NULL AND m2.is_active AND m2.member_id = $4 AND m2.project_id = $2 AND m2.workspace_id = $1) AS is_member FROM issue_comments c INNER JOIN issues i ON i.id = c.issue_id AND i.\"project_id\" = $2 AND (i.\"deleted_at\" IS NULL) AND (NOT (EXISTS (SELECT 1 FROM \"states\" WHERE \"states\".\"id\" = i.\"state_id\" AND \"states\".\"group\" = 'triage' AND \"states\".\"group\" IS NOT NULL))) AND (NOT ((i.\"archived_at\" IS NOT NULL))) AND (NOT (EXISTS (SELECT 1 FROM \"projects\" WHERE \"projects\".\"id\" = i.\"project_id\" AND \"projects\".\"archived_at\" IS NOT NULL))) AND (NOT ((i.\"is_draft\"))) INNER JOIN projects pj ON pj.id = c.project_id INNER JOIN workspaces w ON w.id = c.workspace_id LEFT JOIN file_assets pca ON pca.id = pj.cover_image_asset_id LEFT JOIN workspaces pcaw ON pcaw.id = pca.workspace_id LEFT JOIN file_assets wla ON wla.id = w.logo_asset_id LEFT JOIN workspaces wlaw ON wlaw.id = wla.workspace_id LEFT JOIN users u ON u.id = c.actor_id LEFT JOIN file_assets ua ON ua.id = u.avatar_asset_id LEFT JOIN workspaces uaw ON uaw.id = ua.workspace_id WHERE c.deleted_at IS NULL AND c.workspace_id = $1 AND c.project_id = $2 AND c.issue_id = $3 AND c.access = 'EXTERNAL' AND ($5::uuid IS NULL OR c.id = $5) AND ($6::uuid IS NULL OR c.issue_id = $6) AND ($7::uuid IS NULL OR c.workspace_id = $7) ORDER BY c.created_at ASC",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),
@@ -572,6 +614,7 @@ plane_query! {
     "SELECT r.created_at, r.updated_at, r.created_by_id, r.updated_by_id, r.deleted_at, r.id, r.project_id, r.workspace_id, r.actor_id, r.comment_id, r.reaction, ru.display_name \
      FROM comment_reactions r \
      INNER JOIN issue_comments c ON c.id = r.comment_id \
+     INNER JOIN issues i ON i.id = c.issue_id AND i.\"project_id\" = $2 AND (i.\"deleted_at\" IS NULL) AND (NOT (EXISTS (SELECT 1 FROM \"states\" WHERE \"states\".\"id\" = i.\"state_id\" AND \"states\".\"group\" = 'triage' AND \"states\".\"group\" IS NOT NULL))) AND (NOT ((i.\"archived_at\" IS NOT NULL))) AND (NOT (EXISTS (SELECT 1 FROM \"projects\" WHERE \"projects\".\"id\" = i.\"project_id\" AND \"projects\".\"archived_at\" IS NOT NULL))) AND (NOT ((i.\"is_draft\"))) \
      INNER JOIN users ru ON ru.id = r.actor_id \
      WHERE r.deleted_at IS NULL AND r.workspace_id = $1 AND r.project_id = $2 \
        AND r.comment_id = $3 AND c.access = 'EXTERNAL' \
@@ -730,11 +773,13 @@ plane_query! {
     /// (`plane/space/views/intake.py:258-263`) for `retrieve`. A miss is the
     /// family 404.
     ///
-    /// Bind order: `$1` pk, `$2` workspace id, `$3` project id, `$4` intake id.
+    /// Bind order: `$1` pk, `$2` workspace id, `$3` project id, `$4` board
+    /// intake id, `$5` creator id (`created_by=request.user`).
     PUBLIC_INTAKE_ISSUE = "public_intake_issue",
     "SELECT ii.\"issue_id\" FROM intake_issues ii \
      WHERE ii.\"deleted_at\" IS NULL AND ii.\"intake_id\" = $4 AND ii.\"id\" = $1 \
-       AND ii.\"project_id\" = $3 AND ii.\"workspace_id\" = $2 LIMIT 1",
+       AND ii.\"project_id\" = $3 AND ii.\"workspace_id\" = $2 \
+       AND ii.\"created_by_id\" = $5 LIMIT 1",
     [("issue_id", Uuid)]
 }
 
@@ -1040,6 +1085,53 @@ plane_query! {
     [("id", Uuid), ("vote", Int4)]
 }
 
+plane_query! {
+    /// `IssueVotePublicViewSet.get_queryset` (`plane/space/views/issue.py:613-632`)
+    /// for the list action: the board issue's votes with `select_related("actor")`,
+    /// in `IssueVote.Meta.ordering = ("-created_at",)` order. The projection is
+    /// [`PUBLIC_VOTE_BY_ID`]'s vote columns plus the `UserLiteSerializer` block
+    /// (`IssueVoteListPublicSerializer` in `plane/space/serializer/issue.py`).
+    ///
+    /// Bind order: `$1` workspace id, `$2` project id, `$3` issue id.
+    PUBLIC_VOTES_FOR_BOARD = "public_votes_for_board",
+    "SELECT v.\"created_at\", v.\"updated_at\", v.\"created_by_id\", \
+       v.\"updated_by_id\", v.\"deleted_at\", v.\"id\", v.\"project_id\", \
+       v.\"workspace_id\", v.\"issue_id\", v.\"actor_id\", v.\"vote\", \
+       u.id, u.first_name, u.last_name, u.avatar, u.is_bot, u.display_name, \
+       ua.id, ua.entity_type, ua.project_id, ua.issue_id, uaw.slug \
+     FROM issue_votes v \
+     LEFT JOIN users u ON (u.id = v.actor_id) \
+     LEFT JOIN file_assets ua ON (ua.id = u.avatar_asset_id) \
+     LEFT JOIN workspaces uaw ON (uaw.id = ua.workspace_id) \
+     WHERE v.\"deleted_at\" IS NULL AND v.\"workspace_id\" = $1 \
+       AND v.\"project_id\" = $2 AND v.\"issue_id\" = $3 \
+     ORDER BY v.\"created_at\" DESC",
+    [
+        ("created_at", Timestamptz),
+        ("updated_at", Timestamptz),
+        ("created_by_id", Uuid),
+        ("updated_by_id", Uuid),
+        ("deleted_at", Timestamptz),
+        ("id", Uuid),
+        ("project_id", Uuid),
+        ("workspace_id", Uuid),
+        ("issue_id", Uuid),
+        ("actor_id", Uuid),
+        ("vote", Int4),
+        ("id", Uuid),
+        ("first_name", Varchar),
+        ("last_name", Varchar),
+        ("avatar", Text),
+        ("is_bot", Bool),
+        ("display_name", Varchar),
+        ("id", Uuid),
+        ("entity_type", Varchar),
+        ("project_id", Uuid),
+        ("issue_id", Uuid),
+        ("slug", Varchar),
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Intake writes (routes 234-236's POST/PATCH/DELETE)
 // ---------------------------------------------------------------------------
@@ -1155,7 +1247,13 @@ plane_query! {
      FROM file_assets fa \
      WHERE fa.\"deleted_at\" IS NULL AND fa.\"id\" = $1 \
        AND fa.\"workspace_id\" = $2 AND fa.\"project_id\" = $3 \
-       AND fa.\"created_by_id\" = $4 LIMIT 1",
+       AND fa.\"created_by_id\" = $4 \
+       AND fa.\"entity_type\" = 'COMMENT_DESCRIPTION' \
+       AND (fa.\"comment_id\" IS NULL OR EXISTS ( \
+         SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" \
+           AND c.\"project_id\" = $3 AND c.\"access\" = 'EXTERNAL' \
+           AND c.\"actor_id\" = $4 \
+       )) LIMIT 1",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),
@@ -1203,7 +1301,13 @@ plane_query! {
        fa.\"is_uploaded\", fa.\"storage_metadata\" \
      FROM file_assets fa \
      WHERE fa.\"id\" = $1 AND fa.\"workspace_id\" = $2 \
-       AND fa.\"project_id\" = $3 AND fa.\"created_by_id\" = $4 LIMIT 1",
+       AND fa.\"project_id\" = $3 AND fa.\"created_by_id\" = $4 \
+       AND fa.\"entity_type\" = 'COMMENT_DESCRIPTION' \
+       AND (fa.\"comment_id\" IS NULL OR EXISTS ( \
+         SELECT 1 FROM issue_comments c WHERE c.\"id\" = fa.\"comment_id\" \
+           AND c.\"project_id\" = $3 AND c.\"access\" = 'EXTERNAL' \
+           AND c.\"actor_id\" = $4 \
+       )) LIMIT 1",
     [
         ("created_at", Timestamptz),
         ("updated_at", Timestamptz),
@@ -1488,6 +1592,7 @@ pub const ALL_QUERIES: &[&Query] = &[
     &PUBLIC_VOTE_UPDATE,
     &PUBLIC_VOTE_BY_ID,
     &PUBLIC_VOTE_TARGET,
+    &PUBLIC_VOTES_FOR_BOARD,
     &PUBLIC_ISSUE_REACTION_TARGET,
     &PUBLIC_COMMENT_REACTION_TARGET,
     &PUBLIC_COMMENT_ROW_BY_ID,
@@ -1539,6 +1644,27 @@ mod tests {
                 "{} does not select DeployBoard::COLUMNS under `b`:\n{}",
                 query.name,
                 query.sql
+            );
+        }
+    }
+
+    /// The new board read filters (`asset.py`, `issue.py`) inline the same
+    /// `Issue.objects` predicates as `Issue::ISSUE_OBJECTS`.
+    #[test]
+    fn the_board_reads_filter_to_issue_objects() {
+        let predicate =
+            plane_db::models::with_alias(plane_db::models::issue::Issue::ISSUE_OBJECTS, "i");
+        for query in [
+            &FILE_ASSET_FOR_BOARD,
+            &PUBLIC_COMMENTS,
+            &COMMENT_REACTION_ROWS,
+        ] {
+            assert!(
+                query.sql.contains(&predicate),
+                "{} does not inline Issue::ISSUE_OBJECTS:\n{}\n\n{}",
+                query.name,
+                query.sql,
+                predicate
             );
         }
     }

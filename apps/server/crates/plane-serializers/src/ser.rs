@@ -69,6 +69,10 @@ pub struct RenderCtx<'a> {
     tz: &'a Tz,
     mask: FieldMask<'a>,
     expansions: Expansions<'a>,
+    /// `plane.api.serializers.user.UserLiteSerializer`'s email-visibility
+    /// context. The app surface leaves it `None` (fail closed); v1 handlers
+    /// attach [`crate::v1::V1Context`], and nested serializers inherit it.
+    v1: Option<crate::v1::V1Context>,
 }
 
 impl<'a> RenderCtx<'a> {
@@ -82,6 +86,7 @@ impl<'a> RenderCtx<'a> {
             tz,
             mask: FieldMask::from_option(fields),
             expansions: Expansions::new(expand, &[]),
+            v1: None,
         }
     }
 
@@ -95,6 +100,7 @@ impl<'a> RenderCtx<'a> {
             tz: &chrono_tz::UTC,
             mask: FieldMask::All,
             expansions: Expansions::NONE,
+            v1: None,
         }
     }
 
@@ -116,6 +122,34 @@ impl<'a> RenderCtx<'a> {
             tz,
             mask: FieldMask::All,
             expansions: Expansions::NONE,
+            v1: None,
+        }
+    }
+
+    /// Attach the v1 request context (`plane.api.serializers.user
+    /// .UserLiteSerializer`'s `_can_see_emails` inputs).
+    #[must_use]
+    pub fn with_v1(mut self, context: crate::v1::V1Context) -> Self {
+        self.v1 = Some(context);
+        self
+    }
+
+    /// The attached v1 request context, when this is a v1 render.
+    #[must_use]
+    pub fn v1(&self) -> Option<crate::v1::V1Context> {
+        self.v1
+    }
+
+    /// The context for a nested serializer: same timezone and request context,
+    /// no `fields=`/`expand=` (DRF instantiates nested fields with `context`
+    /// only).
+    #[must_use]
+    pub(crate) fn nested(&self) -> Self {
+        Self {
+            tz: self.tz,
+            mask: FieldMask::All,
+            expansions: Expansions::NONE,
+            v1: self.v1,
         }
     }
 

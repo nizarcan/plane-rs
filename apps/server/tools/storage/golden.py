@@ -605,7 +605,12 @@ def run_export_presign(storage_env: dict, key: str, expires_in: int) -> str:
         web_url = storage_env.get("WEB_URL")
         if web_url is None:
             web_url = "http://localhost"
-        protocol = f"{urllib.parse.urlsplit(web_url).scheme}:"
+        # `AWS_S3_URL_PROTOCOL`: MINIO_ENDPOINT_SSL forces https.
+        protocol = (
+            "https:"
+            if storage_env.get("MINIO_ENDPOINT_SSL") == "1"
+            else f"{urllib.parse.urlsplit(web_url).scheme}:"
+        )
         presign_s3 = boto3.client(
             "s3",
             endpoint_url=f"{protocol}//{custom_domain.replace('/uploads', '')}/",
@@ -617,6 +622,9 @@ def run_export_presign(storage_env: dict, key: str, expires_in: int) -> str:
         presign_s3 = boto3.client(
             "s3",
             endpoint_url=storage_env["AWS_S3_ENDPOINT_URL"],
+            # boto3 won't infer the region from the endpoint; sign for AWS_REGION
+            # when it is set, otherwise let botocore resolve it.
+            region_name=storage_env.get("AWS_REGION") or None,
             aws_access_key_id=storage_env.get("AWS_ACCESS_KEY_ID"),
             aws_secret_access_key=storage_env.get("AWS_SECRET_ACCESS_KEY"),
             config=boto3.session.Config(signature_version="s3v4"),

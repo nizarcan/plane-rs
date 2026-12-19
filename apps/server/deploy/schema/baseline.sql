@@ -1769,7 +1769,6 @@ CREATE TABLE public.pages (
     color character varying(255) NOT NULL,
     archived_at date,
     is_locked boolean NOT NULL,
-    parent_id uuid,
     view_props jsonb NOT NULL,
     logo_props jsonb NOT NULL,
     description_binary bytea,
@@ -6753,13 +6752,6 @@ CREATE INDEX pages_owned_by_id_bf50485f ON public.pages USING btree (owned_by_id
 
 
 --
--- Name: pages_parent_id_8b823409; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pages_parent_id_8b823409 ON public.pages USING btree (parent_id);
-
-
---
 -- Name: pages_updated_by_id_6c42de3e; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10638,14 +10630,6 @@ ALTER TABLE ONLY public.pages
 
 ALTER TABLE ONLY public.pages
     ADD CONSTRAINT pages_owned_by_id_bf50485f_fk_users_id FOREIGN KEY (owned_by_id) REFERENCES public.users(id) DEFERRABLE INITIALLY DEFERRED;
-
-
---
--- Name: pages pages_parent_id_8b823409_fk_pages_id; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pages
-    ADD CONSTRAINT pages_parent_id_8b823409_fk_pages_id FOREIGN KEY (parent_id) REFERENCES public.pages(id) DEFERRABLE INITIALLY DEFERRED;
 
 
 --

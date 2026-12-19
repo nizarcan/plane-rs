@@ -170,6 +170,7 @@ pub fn advance_analytics_chart<'a>(
                     base.and(link_subquery(
                         LinkTable::Cycle,
                         cycle_id,
+                        None,
                         slug,
                         member_id,
                         &filters,
@@ -178,6 +179,7 @@ pub fn advance_analytics_chart<'a>(
                     base.and(link_subquery(
                         LinkTable::Module,
                         module_id,
+                        None,
                         slug,
                         member_id,
                         &filters,
@@ -249,6 +251,7 @@ fn work_items_base(
         base.and(link_subquery(
             LinkTable::Cycle,
             cycle_id,
+            Some(project_id),
             slug,
             member_id,
             filters,
@@ -260,6 +263,7 @@ fn work_items_base(
         base.and(link_subquery(
             LinkTable::Module,
             module_id,
+            Some(project_id),
             slug,
             member_id,
             filters,
@@ -300,9 +304,11 @@ impl LinkTable {
 
 /// `CycleIssue.objects.filter(**base_filters, cycle_id=…).values_list("issue_id")`
 /// as an `issues.id IN (…)` predicate (`project_analytics.py:64-67`).
+#[allow(clippy::too_many_arguments)]
 fn link_subquery(
     link: LinkTable,
     id: Uuid,
+    project_id: Option<Uuid>,
     slug: &str,
     member_id: Uuid,
     filters: &AnalyticsFilters,
@@ -323,6 +329,12 @@ fn link_subquery(
     frag.push_raw(link.id_column());
     frag.push_raw(" = ");
     frag.push(Frag::bind(Value::Uuid(id)));
+    if let Some(project_id) = project_id {
+        frag.push_raw(" AND ");
+        frag.push_raw(table);
+        frag.push_raw(".project_id = ");
+        frag.push(Frag::bind(Value::Uuid(project_id)));
+    }
     frag.push_raw(" AND projects.archived_at IS NULL AND projects.deleted_at IS NULL");
     frag.push_raw(" AND project_members.is_active AND project_members.member_id = ");
     frag.push(Frag::bind(Value::Uuid(member_id)));
@@ -332,7 +344,16 @@ fn link_subquery(
     }
     frag.push_raw(" AND workspaces.slug = ");
     frag.push(Frag::bind(Value::Text(slug.to_owned())));
-    frag.push_raw(")");
+    frag.push_raw(
+        " AND EXISTS (SELECT 1 FROM project_members vpm \
+         JOIN projects vp ON vp.id = vpm.project_id \
+         WHERE vpm.project_id = projects.id AND vpm.member_id = ",
+    );
+    frag.push(Frag::bind(Value::Uuid(member_id)));
+    frag.push_raw(
+        " AND vpm.is_active AND vpm.deleted_at IS NULL \
+         AND (vpm.role > 5 OR vp.guest_view_all_features)))",
+    );
     frag
 }
 
@@ -386,7 +407,7 @@ async fn completion_chart(
             .await
             .map_err(ViewError::from)?;
         let row = client
-            .query_opt(&statement, &[&cycle_id])
+            .query_opt(&statement, &[&cycle_id, &project_id, &slug])
             .await
             .map_err(ViewError::from)?;
         let Some(row) = row else {
@@ -403,7 +424,8 @@ async fn completion_chart(
                 "AttributeError: 'NoneType' object has no attribute 'date'".to_owned(),
             ));
         };
-        let (start, end) = (start.date_naive(), end.date_naive());
+        let start = start.date_naive();
+        let end = plane_core::date_range::clamp_end(start, end.date_naive());
         let stats = daily_stats(
             client,
             LinkTable::Cycle,
@@ -422,7 +444,7 @@ async fn completion_chart(
             .await
             .map_err(ViewError::from)?;
         let row = client
-            .query_opt(&statement, &[&module_id])
+            .query_opt(&statement, &[&module_id, &project_id, &slug])
             .await
             .map_err(ViewError::from)?;
         let Some(row) = row else {
@@ -439,6 +461,7 @@ async fn completion_chart(
                     .to_owned(),
             ));
         };
+        let end = plane_core::date_range::clamp_end(start, end);
         let stats = daily_stats(
             client,
             LinkTable::Module,
@@ -564,6 +587,7 @@ async fn daily_stats(
         "=",
         Value::Text(slug.to_owned()),
     ));
+    let base = base.visible_project_member("projects", member_id);
 
     let mut projection = Frag::raw("(");
     projection.push_raw(table);

@@ -1,0 +1,12 @@
+-- Copyright (c) 2023-present Plane Software, Inc. and contributors
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- See the LICENSE file for details.
+--
+-- Hand-written SQL backfill for the RunPython migration
+-- `db.0127_clear_workspace_invitation_message` at upstream
+-- 08190e956a89c7e1f664a9cd76f246a536837bb2, reviewed against its Python body:
+-- `WorkspaceMemberInvite._base_manager.filter(message__contains="token=")
+-- .update(message=None)` (including soft-deleted rows, as _base_manager does).
+-- The migration file labels it as the reviewed backfill.
+--
+UPDATE "workspace_member_invites" SET "message" = NULL WHERE "message" LIKE '%token=%';

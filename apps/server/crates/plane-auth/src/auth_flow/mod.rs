@@ -34,7 +34,7 @@ pub mod tasks;
 
 pub use adapter::{
     AdapterContext, AdapterError, AuthCallback, AuthProvider, CompletedLogin, InviteOutcome,
-    PostUserAuthWorkflow, ProfileState, complete_login_or_signup,
+    PostUserAuthWorkflow, ProfileState, can_claim_invites_by_email, complete_login_or_signup,
     process_workspace_project_invitations, profile_for_user, sanitize_email, save_user_data,
     signup_allowed, validate_password,
 };
@@ -48,16 +48,20 @@ pub use instance::{
     smtp_configured, sync_configuration_key, sync_enabled,
 };
 pub use magic::{
-    ISSUE_WINDOW_SECONDS, IssuedCode, MAX_CODES_PER_WINDOW, MAX_VERIFY_ATTEMPTS, MagicCodeFlags,
-    MagicCodeProvider, TOKEN_TTL_SECONDS, generate_code, issued_key, magic_key,
-    verify_attempts_key,
+    ISSUE_WINDOW_SECONDS, IssuedCode, MAX_CODES_PER_WINDOW, MAX_CODES_PER_WINDOW_TOTAL,
+    MAX_VERIFY_ATTEMPTS, MAX_VERIFY_ATTEMPTS_TOTAL, MagicCodeFlags, MagicCodeProvider,
+    TOKEN_TTL_SECONDS, client_ident, generate_code, issued_ip_key, issued_key, magic_key,
+    verify_attempts_key, verify_ips_key,
 };
 pub use oauth::{
     OAUTH_STATE_SESSION_KEY, OAuthHttp, OAuthProvider, OauthAdapter, TokenData, TokenRequest,
     create_update_account, oauth_redirect_uri, oauth_state_matches, sync_flag_name,
     validate_oauth_state,
 };
-pub use password::{is_password_strong, is_password_strong_async};
+pub use password::{
+    FORGOT_PASSWORD_EMAILS_PER_RECIPIENT, FORGOT_PASSWORD_WINDOW, forgot_password_email_allowed,
+    forgot_password_email_key, is_password_strong, is_password_strong_async,
+};
 pub use providers::{GiteaProvider, GithubProvider, GitlabProvider, GoogleProvider};
 pub use redirect::{
     PyValueError, RedirectionPath, allowed_hosts, get_safe_redirect_url, settings_allowed_hosts,

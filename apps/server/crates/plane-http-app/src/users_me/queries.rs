@@ -247,9 +247,18 @@ plane_query! {
     /// `IssueActivity.objects.filter(actor=request.user).count()`
     /// (`plane/db/mixins.py:57` manager predicate), the paginator's
     /// `total_count`.
+    /// `UserActivityEndpoint.get`'s paginator count
+    /// (`plane/app/views/user/base.py:423-432`) over the same visible-issue
+    /// filter as the page query.
     USER_ACTIVITY_COUNT = "users_me_activity_count",
     "SELECT COUNT(*)::int8 AS total FROM issue_activities a \
-     WHERE a.\"deleted_at\" IS NULL AND a.\"actor_id\" = $1",
+     INNER JOIN issues i ON a.\"issue_id\" = i.\"id\" \
+     WHERE a.\"deleted_at\" IS NULL AND a.\"actor_id\" = $1 \
+       AND EXISTS (SELECT 1 FROM project_members vpm \
+         JOIN projects vip ON vip.id = vpm.project_id \
+         WHERE vpm.project_id = i.\"project_id\" AND vpm.member_id = $1 \
+           AND vpm.deleted_at IS NULL AND vpm.is_active \
+           AND (vpm.role > 5 OR vip.guest_view_all_features OR i.\"created_by_id\" = $1))",
     [("total", Int8)]
 }
 
@@ -773,9 +782,10 @@ plane_query! {
 }
 
 plane_query! {
-    /// `overdue_issues` (`plane/app/views/workspace/base.py:291-297`):
-    /// not completed/cancelled, `target_date < timezone.now()`,
-    /// `completed_at IS NULL`, Meta ordering `-created_at`.
+    /// `overdue_issues` (`plane/app/views/workspace/base.py:291-298`):
+    /// not completed/cancelled, `_visible_issues_q(request.user)`,
+    /// `target_date < timezone.now()`, `completed_at IS NULL`, Meta ordering
+    /// `-created_at`.
     DASHBOARD_OVERDUE_ISSUES = "users_me_dashboard_overdue_issues",
     "SELECT i.\"id\" AS id, i.\"name\" AS name, w.\"slug\" AS workspace__slug, \
      i.\"project_id\" AS project_id, i.\"target_date\" AS target_date \
@@ -791,6 +801,10 @@ plane_query! {
        AND NOT (i.\"is_draft\") \
        AND NOT (s.\"group\" IN ('completed', 'cancelled') AND s.\"group\" IS NOT NULL) \
        AND ia.\"assignee_id\" = $1 \
+       AND EXISTS (SELECT 1 FROM project_members vpm \
+         WHERE vpm.project_id = i.\"project_id\" AND vpm.member_id = $1 \
+           AND vpm.deleted_at IS NULL AND vpm.is_active \
+           AND (vpm.role > 5 OR p.\"guest_view_all_features\" OR i.\"created_by_id\" = $1)) \
        AND i.\"completed_at\" IS NULL \
        AND i.\"target_date\" < $2 \
        AND w.\"slug\" = $3 \
@@ -805,9 +819,10 @@ plane_query! {
 }
 
 plane_query! {
-    /// `upcoming_issues` (`plane/app/views/workspace/base.py:299-305`):
-    /// not completed/cancelled, `start_date >= timezone.now()`,
-    /// `completed_at IS NULL`, Meta ordering `-created_at`.
+    /// `upcoming_issues` (`plane/app/views/workspace/base.py:300-307`):
+    /// not completed/cancelled, `_visible_issues_q(request.user)`,
+    /// `start_date >= timezone.now()`, `completed_at IS NULL`, Meta ordering
+    /// `-created_at`.
     DASHBOARD_UPCOMING_ISSUES = "users_me_dashboard_upcoming_issues",
     "SELECT i.\"id\" AS id, i.\"name\" AS name, w.\"slug\" AS workspace__slug, \
      i.\"project_id\" AS project_id, i.\"start_date\" AS start_date \
@@ -823,6 +838,10 @@ plane_query! {
        AND NOT (i.\"is_draft\") \
        AND NOT (s.\"group\" IN ('completed', 'cancelled') AND s.\"group\" IS NOT NULL) \
        AND ia.\"assignee_id\" = $1 \
+       AND EXISTS (SELECT 1 FROM project_members vpm \
+         WHERE vpm.project_id = i.\"project_id\" AND vpm.member_id = $1 \
+           AND vpm.deleted_at IS NULL AND vpm.is_active \
+           AND (vpm.role > 5 OR p.\"guest_view_all_features\" OR i.\"created_by_id\" = $1)) \
        AND i.\"completed_at\" IS NULL \
        AND i.\"start_date\" >= $2 \
        AND w.\"slug\" = $3 \

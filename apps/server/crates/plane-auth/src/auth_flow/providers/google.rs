@@ -38,29 +38,23 @@ pub struct GoogleProvider {
 
 impl GoogleProvider {
     /// `GoogleOAuthProvider.__init__` (`google.py:26-72`), including the
-    /// `GOOGLE_NOT_CONFIGURED` gate (`:41-46`).
+    /// `GOOGLE_NOT_CONFIGURED` gate (`:41-46`): `IS_GOOGLE_ENABLED == "1"` and
+    /// both credential halves are required.
     ///
     /// # Errors
     ///
-    /// [`AuthFlowError`] holding `GOOGLE_NOT_CONFIGURED` when either half of
-    /// the credential is missing.
+    /// [`AuthFlowError`] holding `GOOGLE_NOT_CONFIGURED` when the provider is
+    /// disabled or either half of the credential is missing.
     pub fn new(
         ctx: &RequestContext,
         config: &GoogleConfiguration,
         state: Option<&str>,
     ) -> Result<Self, AuthFlowError> {
-        let (Some(client_id), Some(client_secret)) = (
-            config
-                .client_id
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config
-                .client_secret
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-        ) else {
+        if !config.configured() {
             return Err(AuthFlowError::new(AuthErrorCode::GoogleNotConfigured));
-        };
+        }
+        let client_id = config.client_id.as_deref().unwrap_or_default();
+        let client_secret = config.client_secret.as_deref().unwrap_or_default();
         let redirect_uri = oauth_redirect_uri(ctx, PROVIDER);
         // `google.py:53-62`: client_id, scope, redirect_uri, response_type,
         // access_type, prompt, state.

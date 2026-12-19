@@ -45,6 +45,20 @@ use plane_drf::view::ViewResponse;
 
 pub use plane_db::hooks::html::strip_tags;
 
+use std::sync::OnceLock;
+
+/// `validate_reaction_value` (`plane/utils/content_validator.py:272-279`):
+/// reactions are dash-separated decimal emoji code points, e.g. `"128077"` or
+/// `"128104-8205-128187"` (Python `\d` is Unicode decimal digits).
+#[must_use]
+pub fn is_valid_reaction_value(value: &str) -> bool {
+    static PATTERN: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| regex::Regex::new(r"\A\d{1,7}(-\d{1,7})*\z").ok())
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(value))
+}
+
 /// `MAX_SIZE` (`plane/utils/content_validator.py:15`).
 pub const MAX_SIZE: usize = 10 * 1024 * 1024;
 
@@ -379,6 +393,19 @@ mod tests {
     /// `plane.utils.html_processor` (CPython 3.12.13, nh3 0.2.18) by
     /// `tools/descriptions/gen_description_corpus.py`.
     const GOLDEN: &str = include_str!("../../tests/golden/description-validators.json");
+
+    #[test]
+    fn reaction_values_are_decimal_code_points() {
+        assert!(is_valid_reaction_value("128077"));
+        assert!(is_valid_reaction_value("128104-8205-128187"));
+        assert!(is_valid_reaction_value("５"));
+        assert!(!is_valid_reaction_value("12345678"));
+        assert!(!is_valid_reaction_value("1-"));
+        assert!(!is_valid_reaction_value("1-12345678"));
+        assert!(!is_valid_reaction_value("123\n"));
+        assert!(!is_valid_reaction_value("-1"));
+        assert!(!is_valid_reaction_value(""));
+    }
 
     #[test]
     fn validate_html_content_matches_nh3() {

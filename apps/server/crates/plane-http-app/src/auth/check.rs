@@ -23,8 +23,10 @@ use plane_auth::auth_flow::error::{AuthErrorCode, AuthFlowError};
 use plane_auth::auth_flow::instance;
 use plane_core::Object;
 use plane_drf::error::ViewError;
+use plane_drf::parsers::Data;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
+use plane_serde::pyjson::{PyStr, Value as PyValue};
 use serde_json::Value;
 
 use super::queries;
@@ -63,17 +65,24 @@ async fn email_check(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     }
     let configuration = instance::email_check_configuration(client, ctx.settings).await?;
 
-    let email = support::data_get(ctx, "email")?;
-    if !support::truthy(email.as_ref()) {
+    // `email = request.data.get("email", False)`; `if not email:` is
+    // `EMAIL_REQUIRED`, then `str(email).lower().strip()`.
+    let email = check_email(ctx)?;
+    let Some(email) = email else {
         return json_error(AdapterError::Auth(AuthFlowError::new(
             AuthErrorCode::EmailRequired,
         )));
+    };
+    // `validate_email(email)` then `email.encode()`: a lone surrogate in the
+    // domain passes `validate_email` but cannot be sent to the database
+    // (`check.py:70-77`).
+    if email.has_surrogates() {
+        return json_error(AdapterError::Auth(AuthFlowError::new(
+            AuthErrorCode::InvalidEmail,
+        )));
     }
-    // `str(email).lower().strip()` (`check.py:68`).
-    let email = support::python_str(email.as_ref().unwrap_or(&Value::Null))
-        .to_lowercase()
-        .trim()
-        .to_string();
+    let lowered = email.to_string_lossy().to_lowercase();
+    let email = python_strip(&lowered).to_string();
     if !validate_email(&email) {
         return json_error(AdapterError::Auth(AuthFlowError::new(
             AuthErrorCode::InvalidEmail,
@@ -113,10 +122,73 @@ async fn email_check(ctx: &ViewCtx<'_>) -> Result<ViewResponse, ViewError> {
     )
 }
 
+/// `request.data.get("email", False)` after Python truthiness and `str()`:
+/// `None` when the value is missing or falsy (which is `EMAIL_REQUIRED`).
+///
+/// A JSON `str` is returned verbatim as [`PyStr`] so a lone surrogate is not
+/// silently replaced; every other value goes through `str()`.
+fn check_email(ctx: &ViewCtx<'_>) -> Result<Option<PyStr>, ViewError> {
+    let raw = match ctx.data()? {
+        Data::Form(query) => query.get("email").map(PyStr::new),
+        Data::Json(PyValue::Dict(dict)) => match dict.get("email") {
+            None => None,
+            Some(PyValue::Str(text)) => Some(text.clone()),
+            Some(other) => {
+                let value = support::pyjson_to_serde(other);
+                return Ok(
+                    support::truthy(Some(&value)).then(|| PyStr::new(&support::python_str(&value)))
+                );
+            }
+        },
+        Data::Json(_) => {
+            return Err(ViewError::Unknown(
+                "AttributeError: 'str' object has no attribute 'get'".to_string(),
+            ));
+        }
+    };
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    // `str(email)` keeps a `str` as-is; lower/strip happen after the
+    // truthiness test in the caller.
+    Ok(Some(raw))
+}
+
+/// Python's `str.strip()`: `str.isspace()` counts U+001C..U+001F too.
+fn python_strip(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    })
+}
+
 /// `Response(exc.get_error_dict(), status=400)`.
 fn json_error(error: AdapterError) -> Result<ViewResponse, ViewError> {
     match error {
         AdapterError::Auth(error) => support::json_object(400, &error.get_error_dict()),
         AdapterError::Internal(message) => Err(ViewError::Unknown(message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_strip_matches_cpythons_whitespace_classes() {
+        assert_eq!(python_strip("  a@b.com \u{1f}"), "a@b.com");
+        assert_eq!(python_strip("\u{a0}a@b.com\u{3000}"), "a@b.com");
+        assert_eq!(python_strip("a\u{200b}b"), "a\u{200b}b");
+    }
+
+    #[test]
+    fn a_lone_surrogate_string_is_still_non_empty() {
+        // A WTF-8 lone surrogate decodes to U+FFFD with `to_string_lossy`,
+        // which is why the raw `PyStr` is checked before the lossy conversion.
+        let raw = PyStr::from_wtf8(vec![b'a', b'@', 0xed, 0xa0, 0x80]).expect("wtf-8");
+        assert!(!raw.is_empty());
+        assert!(raw.has_surrogates());
     }
 }

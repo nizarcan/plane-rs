@@ -40,13 +40,71 @@
 //! let body = plane_serializers::render(&serializer, &ctx)?;
 //! ```
 //!
+//! Request context for the manual `UserLiteSerializer` is the one further
+//! piece v1 needs: `context={"request": request}` reaches every handler
+//! that renders a user (`plane/api/serializers/user.py:48-71`). Handlers resolve
+//! [`V1Context`] with [`user_lite_context`] (or [`is_workspace_guest`] when
+//! they also need `member_fields`), attach it through `RenderCtx::with_v1`,
+//! and nested serializers inherit it (`DrfValue::Nested` / `field_nested`).
+//! A render with no context fails closed and hides every email address.
+//!
 //! `fields=` and `expand=` are only honoured by handlers that pass them
 //! explicitly: `plane/api/views/issue.py:1103-1110` does not, `state.py:217-221`
 //! and `project.py:206,526` do. Match the Python per route.
 
+use plane_drf::error::ViewError;
+use plane_drf::view::ViewCtx;
 pub use plane_http_app::common::{RequestRender, render, render_list};
 use plane_serializers::v1;
+pub use plane_serializers::v1::{UserLiteSerializer, V1Context};
 use plane_serializers::{DrfValue, Expansion};
+
+/// `is_workspace_guest(user, slug)` (`plane/api/serializers/user.py:13-19`):
+/// workspace guests — and non-members — do not see other users' email
+/// addresses, as in the web app's workspace member list.
+///
+/// # Errors
+///
+/// A database failure, as the family 500.
+pub async fn is_workspace_guest(
+    client: &deadpool_postgres::Client,
+    slug: &str,
+    user: uuid::Uuid,
+) -> Result<bool, ViewError> {
+    let row = client
+        .query_one(
+            crate::members_queries::WORKSPACE_MEMBER_CAN_SEE_EMAILS.sql,
+            &[&slug, &user],
+        )
+        .await
+        .map_err(ViewError::from)?;
+    let can_see: bool = row.get(0);
+    Ok(!can_see)
+}
+
+/// The request context `UserLiteSerializer` reads on a v1 request
+/// (`plane/api/serializers/user.py:48-68`, `context={"request": request}`).
+///
+/// The workspace membership lookup mirrors the once-per-request memoisation in
+/// `_can_see_emails`; a route without a `slug` kwarg (`users/me`) never sees
+/// other users and needs no query.
+///
+/// # Errors
+///
+/// A database failure while resolving the workspace role.
+pub async fn user_lite_context(
+    ctx: &ViewCtx<'_>,
+    client: &deadpool_postgres::Client,
+) -> Result<V1Context, ViewError> {
+    let Some(user) = ctx.user.id() else {
+        return Ok(V1Context::default());
+    };
+    let Some(slug) = ctx.kwarg("slug") else {
+        return Ok(V1Context::authenticated(user, false));
+    };
+    let guest = is_workspace_guest(client, slug, user).await?;
+    Ok(V1Context::authenticated(user, !guest))
+}
 
 /// Every `expand=` value a v1 render needs, in request order.
 ///

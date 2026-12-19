@@ -40,15 +40,13 @@ use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_query::QueryError;
-use plane_query::issue::filter::{
-    DateOperand, DateSuffix, FilterBuilder, FilterParams, LegacyFilters,
-};
+use plane_query::issue::filter::{FilterBuilder, FilterParams, LegacyFilters};
 use plane_query::issue::model::{GroupField, Relation, manager_predicate};
 use plane_query::issue::order::Ordering;
 use plane_query::issue::query::{GroupPlan, IssueQuery, IssueScope};
 use plane_query::issue::{group_values, rich};
 use plane_query::paginator::{Cursor, PageQuery, issue_list_page};
-use plane_query::sql::{Frag, Join, Select, Value, prep_for_like_query};
+use plane_query::sql::{Frag, Join, Select, Value};
 use plane_serializers::fields::{DrfUuid, PgJson};
 use plane_serializers::generated::app_issue::IssueActivitySerializer;
 use plane_serializers::generated::app_project::ProjectLiteSerializer;
@@ -428,6 +426,9 @@ impl DrfSerialize for ProjectStats<'_> {
 /// `DateTimeField`, and the request timezone does not apply.
 #[derive(Debug)]
 struct UserData<'a> {
+    /// `hide_email` pops the key for a workspace guest viewing somebody else
+    /// (`user.py:312-313,397`).
+    include_email: bool,
     email: Option<&'a str>,
     first_name: &'a str,
     last_name: &'a str,
@@ -441,7 +442,9 @@ struct UserData<'a> {
 impl DrfSerialize for UserData<'_> {
     fn drf_write(&self, w: &mut DrfWriter, _ctx: &RenderCtx<'_>) -> Result<(), DrfError> {
         let mut object = w.begin_object();
-        object.field("email", &self.email)?;
+        if self.include_email {
+            object.field("email", &self.email)?;
+        }
         object.field("first_name", &self.first_name)?;
         object.field("last_name", &self.last_name)?;
         object.field("avatar_url", &self.avatar_url)?;
@@ -521,7 +524,11 @@ fn user_profile<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, 
                 None => cover_image.clone().filter(|value| !value.is_empty()),
             };
 
-        // `if requesting_workspace_member.role >= 15` (`user.py:312`).
+        // Guests do not get another member's email address, as in the workspace
+        // member list (`user.py:311-312`).
+        let hide_email = requester_role <= 5 && target != user;
+
+        // `if requesting_workspace_member.role >= 15` (`user.py:313`).
         let mut projects = Vec::new();
         let mut logo_props: Vec<JsonText> = Vec::new();
         if requester_role >= 15 {
@@ -549,6 +556,7 @@ fn user_profile<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, 
         let body = ProfileBody {
             projects: &projects,
             user: UserData {
+                include_email: !hide_email,
                 email: email.as_deref(),
                 first_name: &first_name,
                 last_name: &last_name,
@@ -829,12 +837,13 @@ where
     Ok(row.try_get(0)?)
 }
 
-/// `subscribed_issues_count` (`user.py:521-530`).
+/// `subscribed_issues_count` (`user.py:521-532`).
 ///
-/// The Python applies `issue_filters` to an `IssueSubscriber` queryset, so a
-/// filter whose column the model lacks is a `FieldError`, i.e. a 500. Only
-/// `created_at`, `updated_at`, `created_by`, `project` and `subscriber` resolve
-/// there; the rest keeps Django's failure.
+/// The Python builds `subject_filters = issue_filters(..., prefix="issue__")`
+/// and applies it to the `IssueSubscriber` queryset, so every lookup resolves
+/// through the subscriber's `issue` relation. Those predicates are the same
+/// `LegacyFilters` an Issue queryset gets; the count is distinct because the
+/// relation joins (`assignees`, `labels`, …) can multiply rows.
 async fn subscribed_count(
     client: &deadpool_postgres::Client,
     slug: &str,
@@ -843,141 +852,46 @@ async fn subscribed_count(
     filters: &LegacyFilters,
     timezone: Tz,
 ) -> Result<i64, ViewError> {
-    if !subscriber_filters_supported(filters) {
-        return Err(ViewError::Unknown(
-            "FieldError: cannot resolve keyword into field on IssueSubscriber".to_string(),
-        ));
-    }
-    let mut select = Select::new("issue_subscribers");
-    select.joins = vec![
+    let mut builder = FilterBuilder::new();
+    builder.require_inner(Relation::Projects);
+    builder.and(visible_issues(user));
+    filters.apply(&mut builder);
+    filters.apply_dates(&mut builder, timezone);
+
+    let mut select = Select::new("issues");
+    let mut joins = vec![
         Join::inner(
-            "issues",
-            "issues",
-            Frag::raw("issue_subscribers.issue_id = issues.id"),
+            "issue_subscribers",
+            "base_sub",
+            Frag::raw("issues.id = base_sub.issue_id"),
         ),
-        Join::inner(
-            "projects",
-            "projects",
-            Frag::raw("issues.project_id = projects.id"),
-        ),
-        Join::inner(
-            "projects",
-            "sp",
-            Frag::raw("issue_subscribers.project_id = sp.id"),
-        ),
+        Join::inner("projects", "sp", Frag::raw("base_sub.project_id = sp.id")),
         Join::inner(
             "workspaces",
             "workspaces",
-            Frag::raw("issue_subscribers.workspace_id = workspaces.id"),
+            Frag::raw("base_sub.workspace_id = workspaces.id"),
         ),
     ];
-    let mut predicate = Frag::is_null("issue_subscribers.deleted_at")
-        .and(visible_issues(user))
-        .and(Frag::is_null("sp.archived_at"))
-        .and(Frag::compare(
-            "issue_subscribers.subscriber_id",
-            "=",
-            Value::Uuid(target),
-        ))
-        .and(Frag::compare(
-            "workspaces.slug",
-            "=",
-            Value::Text(slug.to_owned()),
-        ));
-    if let Some(created_by) = &filters.created_by {
-        predicate = predicate.and(Frag::in_uuids(
-            "issue_subscribers.created_by_id",
-            created_by,
-        ));
-    }
-    if filters.created_by_is_null {
-        predicate = predicate.and(Frag::is_null("issue_subscribers.created_by_id"));
-    }
-    if let Some(projects) = &filters.project {
-        predicate = predicate.and(Frag::in_uuids("issue_subscribers.project_id", projects));
-    }
-    if let Some(subscribers) = &filters.subscriber {
-        predicate = predicate.and(Frag::in_uuids(
-            "issue_subscribers.subscriber_id",
-            subscribers,
-        ));
-    }
-    predicate = predicate.and(subscriber_dates(filters, timezone));
-    select.predicate = Some(predicate);
-    select.projection = vec![Frag::raw("count(*)")];
+    joins.extend(builder.joins.to_joins());
+    select.joins = joins;
+    select.predicate = Some(
+        Frag::is_null("base_sub.deleted_at")
+            .and(Frag::is_null("sp.archived_at"))
+            .and(Frag::compare(
+                "base_sub.subscriber_id",
+                "=",
+                Value::Uuid(target),
+            ))
+            .and(Frag::compare(
+                "workspaces.slug",
+                "=",
+                Value::Text(slug.to_owned()),
+            ))
+            .and(builder.predicate),
+    );
+    select.projection = vec![Frag::raw("count(DISTINCT base_sub.id)")];
     let row = run_one(client, select).await?;
     Ok(row.try_get(0)?)
-}
-
-/// Whether every set `issue_filters` lookup resolves on `IssueSubscriber`.
-fn subscriber_filters_supported(filters: &LegacyFilters) -> bool {
-    filters.state.is_none()
-        && filters.state_group.is_none()
-        && filters.estimate_point.is_none()
-        && filters.priority.is_none()
-        && !filters.parent_is_null
-        && filters.parent.is_none()
-        && !filters.labels_is_null
-        && filters.labels.is_none()
-        && filters.mentions.is_none()
-        && filters.name_icontains.is_none()
-        && filters.completed_at.is_empty()
-        && filters.start_date.is_empty()
-        && filters.target_date.is_empty()
-        && filters.start_date_exact.is_none()
-        && filters.target_date_exact.is_none()
-        && filters.state_group_type.is_none()
-        && !filters.cycle_is_null
-        && filters.cycle.is_none()
-        && !filters.module_is_null
-        && filters.module.is_none()
-        && filters.intake_status.is_none()
-        && !filters.parent_is_null_sub_issue
-        && !filters.start_target_date
-}
-
-/// The `created_at`/`updated_at` date lookups of `issue_filters`, against
-/// `issue_subscribers` instead of `issues` (`plane_query::issue::filter`
-/// `apply_dates`).
-fn subscriber_dates(filters: &LegacyFilters, timezone: Tz) -> Frag {
-    let mut predicate = Frag::empty();
-    for (column, date) in [
-        ("issue_subscribers.created_at", &filters.created_at),
-        ("issue_subscribers.updated_at", &filters.updated_at),
-    ] {
-        if date.is_empty() {
-            continue;
-        }
-        // `apply_dates` builds the `__date` transform once and uses it for
-        // both the range operands and `__contains`.
-        let mut cast = Frag::raw(format!("({column} AT TIME ZONE "));
-        cast.push(Frag::bind(Value::Text(timezone.name().to_owned())));
-        cast.push_raw(")::date");
-        for (suffix, operand) in &date.entries {
-            match operand {
-                DateOperand::Date(value) => {
-                    let mut frag = cast.clone();
-                    frag.push_raw(match suffix {
-                        DateSuffix::Gte => " >= ",
-                        DateSuffix::Lte => " <= ",
-                        DateSuffix::Contains => " LIKE ",
-                    });
-                    frag.push(Frag::bind(Value::Date(*value)));
-                    predicate = predicate.and(frag);
-                }
-                DateOperand::Contains(text) => {
-                    let mut frag = cast.clone();
-                    frag.push_raw("::text LIKE ");
-                    frag.push(Frag::bind(Value::Text(format!(
-                        "%{}%",
-                        prep_for_like_query(text)
-                    ))));
-                    predicate = predicate.and(frag);
-                }
-            }
-        }
-    }
-    predicate
 }
 
 #[derive(Clone, Copy)]
@@ -1824,5 +1738,41 @@ async fn fetch_group_values(
             values.retain(|value| seen.insert(value.clone()));
             Ok(values)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render_user_data(include_email: bool) -> String {
+        let data = UserData {
+            include_email,
+            email: Some("a@example.com"),
+            first_name: "A",
+            last_name: "",
+            avatar_url: None,
+            cover_image_url: None,
+            date_joined: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .expect("date")
+                .with_timezone(&chrono::Utc),
+            user_timezone: "UTC",
+            display_name: "A",
+        };
+        let bytes =
+            plane_serializers::render(&data, &rows::plain_ctx(&chrono_tz::UTC)).expect("render");
+        String::from_utf8(bytes).expect("utf8")
+    }
+
+    #[test]
+    fn hide_email_omits_the_key_instead_of_rendering_null() {
+        let hidden = render_user_data(false);
+        assert!(hidden.starts_with(r#"{"first_name":"A""#), "{hidden}");
+        assert!(!hidden.contains("\"email\""));
+        let visible = render_user_data(true);
+        assert!(
+            visible.starts_with(r#"{"email":"a@example.com","first_name":"A""#),
+            "{visible}"
+        );
     }
 }

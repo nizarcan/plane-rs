@@ -59,6 +59,7 @@ pub fn analytics<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             QueryBase::issue_objects()
                 .workspace_slug(slug)
                 .project_members(member_id, true)
+                .visible_issues(member_id)
                 .legacy(&legacy, timezone)
         };
 
@@ -192,7 +193,8 @@ pub fn saved_analytic<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
         let mut base = QueryBase::issue_objects()
             .workspace_slug(slug)
-            .project_members(member_id, true);
+            .project_members(member_id, true)
+            .visible_issues(member_id);
         stored::apply(&mut base, &filters, timezone)?;
 
         // `build_graph_plot` runs before `queryset.count()` here
@@ -328,6 +330,7 @@ async fn details(
         QueryBase::issue_objects()
             .workspace_slug(slug)
             .project_members(member_id, true)
+            .visible_issues(member_id)
             .legacy(legacy, timezone)
     };
 
@@ -361,6 +364,7 @@ async fn details(
         let base = QueryBase::issue_objects_off()
             .workspace_slug(slug)
             .project_members(member_id, true)
+            .visible_issues(member_id)
             .legacy(legacy, timezone);
         sql_label_details(client, &base).await?
     } else {

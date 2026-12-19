@@ -33,9 +33,6 @@
 //! * `WorkspaceMemberAPIEndpoint` includes **inactive** workspace members
 //!   (`member.py:90`) and answers 400, not 404, for a missing workspace
 //!   (`:84-88`).
-//! * the project-member list includes inactive users and members: neither
-//!   `is_active` nor a project scope beyond `project_id` is filtered
-//!   (`:143-148`).
 //! * `ProjectMemberDetailAPIEndpoint.delete` only sets `is_active = False`
 //!   (`:232-234`), it does not soft-delete the row.
 
@@ -49,10 +46,11 @@ use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_serializers::generated::api_member::{
     ProjectMemberLiteAPISerializer, WorkspaceMemberLiteAPISerializer,
 };
-use plane_serializers::generated::api_user::UserLiteSerializer;
-use plane_serializers::{DrfError, DrfSerialize, DrfUuid, DrfWriter, RenderCtx};
+use plane_serializers::v1::{UserLiteSerializer, V1Context, can_see_emails};
+use plane_serializers::{DrfError, DrfSerialize, DrfUuid, DrfWriter, FieldEntry, RenderCtx};
 use uuid::Uuid;
 
+use crate::common::render::{is_workspace_guest, user_lite_context};
 use crate::members_queries as queries;
 use crate::projects::{error_body, fetch_page, page_envelope};
 
@@ -134,12 +132,16 @@ struct UserWithRole<'a> {
 }
 
 impl DrfSerialize for UserWithRole<'_> {
-    fn drf_write(&self, w: &mut DrfWriter, _: &RenderCtx<'_>) -> Result<(), DrfError> {
+    fn drf_write(&self, w: &mut DrfWriter, ctx: &RenderCtx<'_>) -> Result<(), DrfError> {
         let mut obj = w.begin_object();
         obj.field("id", &DrfUuid(self.user.id))?;
         obj.field("first_name", &self.user.first_name)?;
         obj.field("last_name", &self.user.last_name)?;
-        obj.field("email", &self.user.email)?;
+        // `UserLiteSerializer(..., context={"request": request}).data` hides
+        // `email` unless `_can_see_emails` allows it (`member.py:95-97`).
+        if can_see_emails(ctx, self.user.id) {
+            obj.field("email", &self.user.email)?;
+        }
         obj.field("avatar", &self.user.avatar)?;
         obj.field("avatar_url", &self.avatar_url)?;
         obj.field("display_name", &self.user.display_name)?;
@@ -147,6 +149,18 @@ impl DrfSerialize for UserWithRole<'_> {
         obj.end();
         Ok(())
     }
+}
+
+/// `member_fields(request, slug, serializer_class)` (`member.py:39-47`): the
+/// fields a workspace guest may see omit `email`. `fields=[]` is falsy in
+/// Python, so the caller uses `RenderCtx::full` for a non-guest instead of an
+/// empty mask.
+fn fields_without_email(fields: &'static [&'static str]) -> Vec<FieldEntry<'static>> {
+    fields
+        .iter()
+        .filter(|name| **name != "email")
+        .map(|name| FieldEntry::name(name))
+        .collect()
 }
 
 /// Resolve every row's `avatar_url` property in one asset query
@@ -201,8 +215,18 @@ pub fn workspace_members<'a>(
         }
         let urls = avatar_urls(client, &members).await?;
 
+        // `UserLiteSerializer(workspace_member.member,
+        // context={"request": request})`; `_can_see_emails` only runs the
+        // workspace-role lookup when serializing another user.
+        let v1 = match ctx.user.id() {
+            Some(viewer) if members.iter().any(|member| member.id != viewer) => {
+                user_lite_context(ctx, client).await?
+            }
+            Some(viewer) => V1Context::authenticated(viewer, false),
+            None => V1Context::default(),
+        };
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
-        let render_ctx = RenderCtx::full(&timezone);
+        let render_ctx = RenderCtx::full(&timezone).with_v1(v1);
         let serializers: Vec<UserWithRole<'_>> = members
             .iter()
             .enumerate()
@@ -304,6 +328,14 @@ pub fn project_members<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRes
             return Ok(error_body(400, "Provided workspace does not exist"));
         }
 
+        // `fields=member_fields(request, slug, UserLiteSerializer)` and
+        // `context={"request": request}` (`member.py:33-35`).
+        let caller = ctx
+            .user
+            .id()
+            .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
+        let guest = is_workspace_guest(client, slug, caller).await?;
+
         let rows = client
             .query(queries::PROJECT_MEMBER_USERS.sql, &[&project_id, &slug])
             .await
@@ -326,7 +358,15 @@ pub fn project_members<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRes
         let urls = avatar_urls(client, &users).await?;
 
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
-        let render_ctx = RenderCtx::full(&timezone);
+        let guest_fields = fields_without_email(UserLiteSerializer::FIELDS);
+        // `fields=[]` is falsy for a non-guest, so the mask is only built when
+        // the caller is a workspace guest.
+        let render_ctx = if guest {
+            RenderCtx::new(&timezone, Some(&guest_fields), &[])
+                .with_v1(V1Context::authenticated(caller, false))
+        } else {
+            RenderCtx::full(&timezone).with_v1(V1Context::authenticated(caller, true))
+        };
         let serializers: Vec<UserLiteSerializer<'_>> = users
             .iter()
             .enumerate()
@@ -385,11 +425,26 @@ pub fn project_member_get<'a>(
             role: 0,
             is_active: true,
         };
+
+        // `fields=member_fields(request, slug, UserLiteSerializer)` and
+        // `context={"request": request}` (`member.py:206-209`).
+        let caller = ctx
+            .user
+            .id()
+            .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
+        let guest = is_workspace_guest(client, slug, caller).await?;
+
         let urls = avatar_urls(client, std::slice::from_ref(&user)).await?;
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
-        let body =
-            plane_serializers::render(&user.lite(urls[0].as_deref()), &RenderCtx::full(&timezone))
-                .map_err(ViewError::from)?;
+        let guest_fields = fields_without_email(UserLiteSerializer::FIELDS);
+        let render_ctx = if guest {
+            RenderCtx::new(&timezone, Some(&guest_fields), &[])
+                .with_v1(V1Context::authenticated(caller, false))
+        } else {
+            RenderCtx::full(&timezone).with_v1(V1Context::authenticated(caller, true))
+        };
+        let body = plane_serializers::render(&user.lite(urls[0].as_deref()), &render_ctx)
+            .map_err(ViewError::from)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -438,9 +493,19 @@ pub fn project_members_lite<'a>(
             UserRow::decode_membership,
         )
         .await?;
+
+        // `fields=member_fields(request, slug,
+        // ProjectMemberLiteAPISerializer)` (`member.py:277-279`).
+        let caller = ctx
+            .user
+            .id()
+            .ok_or(ViewError::Api(ApiError::NotAuthenticated))?;
+        let guest = is_workspace_guest(client, slug, caller).await?;
+
         let urls = avatar_urls(client, &rows).await?;
 
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let guest_fields = fields_without_email(ProjectMemberLiteAPISerializer::FIELDS);
         let mut serializers = Vec::with_capacity(rows.len());
         for (index, row) in rows.iter().enumerate() {
             serializers.push(ProjectMemberLiteAPISerializer {
@@ -456,8 +521,12 @@ pub fn project_members_lite<'a>(
                 is_bot: row.is_bot,
             });
         }
-        let results =
-            plane_http_app::common::render_list(&serializers, &RenderCtx::full(&timezone))?;
+        let render_ctx = if guest {
+            RenderCtx::new(&timezone, Some(&guest_fields), &[])
+        } else {
+            RenderCtx::full(&timezone)
+        };
+        let results = plane_http_app::common::render_list(&serializers, &render_ctx)?;
         Ok(page_envelope(
             total,
             &window,
@@ -930,3 +999,20 @@ const DEFAULT_FILTERS: &str = r#"{"priority": null, "state": null, "state_group"
 const DEFAULT_DISPLAY_FILTERS: &str = r#"{"group_by": null, "order_by": "-created_at", "type": null, "sub_issue": true, "show_empty_groups": true, "layout": "list", "calendar_date_range": ""}"#;
 /// `plane/db/models/issue.py:73` (`get_default_display_properties`).
 const DEFAULT_DISPLAY_PROPERTIES: &str = r#"{"assignee": true, "attachment_count": true, "created_on": true, "due_date": true, "estimate": true, "key": true, "labels": true, "link": true, "priority": true, "start_date": true, "state": true, "sub_issue_count": true, "updated_on": true}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `member_fields` removes `email` from both serializers for a workspace
+    /// guest (`plane/api/views/member.py:39-47`).
+    #[test]
+    fn member_fields_drop_email_for_guests() {
+        let user_fields = fields_without_email(UserLiteSerializer::FIELDS);
+        assert!(!user_fields.iter().any(|entry| entry.allows("email")));
+        assert!(user_fields.iter().any(|entry| entry.allows("first_name")));
+        let lite_fields = fields_without_email(ProjectMemberLiteAPISerializer::FIELDS);
+        assert!(!lite_fields.iter().any(|entry| entry.allows("email")));
+        assert!(lite_fields.iter().any(|entry| entry.allows("role")));
+    }
+}

@@ -193,7 +193,13 @@ impl<'a, 'db> Authenticator<'a, 'db> {
         }
         let client = self.conn.primary_client().await?;
         match api_key::authenticate(client, Some(header)).await {
-            Ok(Some(token)) => Ok(Some(RequestUser::from_user((*token.user).clone()))),
+            Ok(Some(token)) => {
+                // Mark the underlying Django request, which is the one
+                // APITokenLogMiddleware sees
+                // (`api_authentication.py:52-53`).
+                request.ctx.mark_api_key_authenticated();
+                Ok(Some(RequestUser::from_user((*token.user).clone())))
+            }
             Ok(None) => Ok(None),
             Err(api_key::ApiKeyError::Invalid) => {
                 Err(ViewError::Api(ApiError::AuthenticationFailed {

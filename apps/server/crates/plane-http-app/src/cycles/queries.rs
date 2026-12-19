@@ -443,7 +443,7 @@ catalog_query! {
       AND sub_issues.parent_id IS NOT NULL \
       AND sub_issues.project_id = $2) AS sub_issues, \
      cycles.logo_props AS logo_props, \
-     COALESCE((SELECT SUM(estimate_points.value::double precision) FROM issues ei \
+     COALESCE((SELECT SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FROM issues ei \
        LEFT OUTER JOIN states es ON ei.state_id = es.id \
        INNER JOIN projects ep ON ei.project_id = ep.id \
        INNER JOIN estimate_points ON ei.estimate_point_id = estimate_points.id \
@@ -456,7 +456,7 @@ catalog_query! {
        AND eci.deleted_at IS NULL AND eci.cycle_id = cycles.id \
        AND es.\"group\" = 'completed' \
        GROUP BY eci.cycle_id LIMIT 1), 0::float8) AS completed_estimate_points, \
-     COALESCE((SELECT SUM(estimate_points.value::double precision) FROM issues ei \
+     COALESCE((SELECT SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FROM issues ei \
        LEFT OUTER JOIN states es ON ei.state_id = es.id \
        INNER JOIN projects ep ON ei.project_id = ep.id \
        INNER JOIN estimate_points ON ei.estimate_point_id = estimate_points.id \
@@ -571,12 +571,12 @@ catalog_query! {
     /// `0::float8` by the Python's `default=Value(0)`.
     CYCLE_PROGRESS_ESTIMATES = "cycles_progress_estimates",
     "SELECT \
-     SUM(CASE WHEN states.\"group\" = 'backlog' THEN estimate_points.value::double precision ELSE 0.0 END) AS backlog_estimate_point, \
-     SUM(CASE WHEN states.\"group\" = 'unstarted' THEN estimate_points.value::double precision ELSE 0.0 END) AS unstarted_estimate_point, \
-     SUM(CASE WHEN states.\"group\" = 'started' THEN estimate_points.value::double precision ELSE 0.0 END) AS started_estimate_point, \
-     SUM(CASE WHEN states.\"group\" = 'cancelled' THEN estimate_points.value::double precision ELSE 0.0 END) AS cancelled_estimate_point, \
-     SUM(CASE WHEN states.\"group\" = 'completed' THEN estimate_points.value::double precision ELSE 0.0 END) AS completed_estimate_points, \
-     COALESCE(SUM(estimate_points.value::double precision), 0::float8) AS total_estimate_points \
+     SUM(CASE WHEN states.\"group\" = 'backlog' THEN CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END ELSE 0.0 END) AS backlog_estimate_point, \
+     SUM(CASE WHEN states.\"group\" = 'unstarted' THEN CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END ELSE 0.0 END) AS unstarted_estimate_point, \
+     SUM(CASE WHEN states.\"group\" = 'started' THEN CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END ELSE 0.0 END) AS started_estimate_point, \
+     SUM(CASE WHEN states.\"group\" = 'cancelled' THEN CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END ELSE 0.0 END) AS cancelled_estimate_point, \
+     SUM(CASE WHEN states.\"group\" = 'completed' THEN CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END ELSE 0.0 END) AS completed_estimate_points, \
+     COALESCE(SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END), 0::float8) AS total_estimate_points \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
@@ -845,9 +845,9 @@ catalog_query! {
      CASE WHEN users.avatar_asset_id IS NOT NULL \
           THEN '/api/assets/v2/static/' || users.avatar_asset_id::varchar || '/' \
           WHEN users.avatar_asset_id IS NULL THEN users.avatar ELSE NULL END AS avatar_url, \
-     SUM(estimate_points.value::double precision) AS total_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) AS total_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
@@ -880,9 +880,9 @@ catalog_query! {
     CYCLE_ANALYTICS_LABELS_POINTS = "cycles_analytics_labels_points",
     "SELECT labels.name AS label_name, labels.color AS color, \
      issue_labels.label_id AS label_id, \
-     SUM(estimate_points.value::double precision) AS total_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) AS total_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
@@ -915,7 +915,7 @@ catalog_query! {
     /// estimate point, in the manager's `-created_at` order (the order is
     /// irrelevant to the sum but part of the statement).
     CYCLE_BURNDOWN_TOTAL_ESTIMATES = "cycles_burndown_total_estimates",
-    "SELECT estimate_points.value::double precision AS value FROM issues \
+    "SELECT estimate_points.value AS value FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
      INNER JOIN estimate_points ON issues.estimate_point_id = estimate_points.id \
@@ -938,7 +938,7 @@ catalog_query! {
     /// `$4` is the zone name Django passes to `AT TIME ZONE`.
     CYCLE_BURNDOWN_COMPLETED_POINTS = "cycles_burndown_completed_points",
     "SELECT (issues.completed_at AT TIME ZONE $4)::date AS date, \
-     estimate_points.value::double precision AS value \
+     estimate_points.value AS value \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
@@ -1060,9 +1060,9 @@ catalog_query! {
      CASE WHEN users.avatar_asset_id IS NOT NULL \
           THEN '/api/assets/v2/static/' || users.avatar_asset_id::varchar || '/' \
           WHEN users.avatar_asset_id IS NULL THEN users.avatar ELSE NULL END AS avatar_url, \
-     SUM(estimate_points.value::double precision) AS total_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) AS total_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \
@@ -1095,9 +1095,9 @@ catalog_query! {
     CYCLE_ARCHIVE_LABELS_POINTS = "cycles_archive_labels_points",
     "SELECT labels.name AS label_name, labels.color AS color, \
      issue_labels.label_id AS label_id, \
-     SUM(estimate_points.value::double precision) AS total_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
-     SUM(estimate_points.value::double precision) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) AS total_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NOT NULL AND NOT issues.is_draft) AS completed_estimates, \
+     SUM(CASE WHEN estimate_points.value ~ '^ *([0-9]+\\.?[0-9]*|\\.[0-9]+) *$' THEN CAST(estimate_points.value AS double precision) END) FILTER (WHERE issues.archived_at IS NULL AND issues.completed_at IS NULL AND NOT issues.is_draft) AS pending_estimates \
      FROM issues \
      LEFT OUTER JOIN states ON issues.state_id = states.id \
      INNER JOIN projects ON issues.project_id = projects.id \

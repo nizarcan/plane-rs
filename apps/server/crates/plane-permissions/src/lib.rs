@@ -105,7 +105,7 @@ use uuid::Uuid;
 pub use allow::{AllowPermission, CreatorModel, Decision, DenyResponse, allow_permission};
 pub use classes::{PermissionClass, has_permission};
 pub use dynamic::dynamic_permission_classes;
-pub use helpers::issue_hidden_from_guest;
+pub use helpers::{issue_hidden_from_guest, issue_hidden_from_guest_user, visible_issue_sql};
 pub use policy::{CheckFailure, Denial, check_permissions, permission_denied};
 
 /// DRF's `SAFE_METHODS` (`rest_framework/permissions.py:8`).

@@ -56,11 +56,8 @@
 //! becomes a column with an empty header (`generate_segmented_rows` includes
 //! `None` in `list(set(...))`, and `csv.writer` writes `None` as "").
 //!
-//! **Upstream bug kept:** the MODULE segment branch of
-//! `generate_segmented_rows` looks names up in `label_details`
-//! (`analytic_plot_export.py:278-282`), so a module segment keeps the raw
-//! module id (and, with labels also requested, raises `KeyError` and the task
-//! logs and returns). The port therefore never resolves a module segment name.
+//! `generate_segmented_rows` resolves the MODULE segment's header names from
+//! `module_details` (`analytic_plot_export.py:278-280`).
 //!
 //! **Upstream bug kept:** `generate_segmented_rows` builds its segment columns
 //! from `list(set(...))` (`analytic_plot_export.py:200`), so the column order
@@ -147,6 +144,13 @@ async fn run(context: &TaskContext, client: &Client, args: &Args) -> Result<(), 
         "EXISTS (SELECT 1 FROM project_members a_pm WHERE a_pm.project_id = i.project_id \
          AND a_pm.member_id = ${member_index} AND a_pm.is_active = TRUE \
          AND a_pm.deleted_at IS NULL)"
+    ));
+    // `pk__in=Issue.objects.filter(visible_issue_q(user_id)).values("id")`
+    // (`analytic_plot_export.py:359-360`): a restricted guest only exports the
+    // work items they created.
+    filter.parts.push(plane_permissions::visible_issue_sql(
+        "i",
+        &format!("${member_index}"),
     ));
 
     let x_axis = data
@@ -592,19 +596,38 @@ fn build_filters(
     if present("module") {
         post_related_uuids(filter, values("module"), "module_issues", "module_id")?;
     }
-    // `filter_intake_status` and `filter_inbox_status` both read
-    // `inbox_status` in the POST branch (`issue_filters.py:253-279`).
-    if (present("intake_status") || present("inbox_status"))
-        && let Some(list) = text_list(values("inbox_status"), "inbox_status")?
-        && !list.is_empty()
+    // `filter_intake_status` reads `intake_status` and `filter_inbox_status`
+    // reads `inbox_status`; both write the same `issue_intake__status__in` key
+    // in `ISSUE_FILTER` order, so a passing `inbox_status` replaces the
+    // `intake_status` value (`issue_filters.py:348-376`).
+    let mut intake_filter: Option<Value> = None;
+    for key in ["intake_status", "inbox_status"] {
+        if !present(key) {
+            continue;
+        }
+        match post_value(values(key)) {
+            PostValue::Skip => {}
+            PostValue::NotSized(kind) => {
+                return Err(format!("object of type '{kind}' has no len()"));
+            }
+            PostValue::Items(_) => intake_filter = values(key).cloned(),
+        }
+    }
+    if let Some(value) = intake_filter
+        && !filter.empty
     {
-        // `issue_intake__status__in`: a JOIN, with no `deleted_at` child, so
-        // several intake rows for one issue multiply the count.
-        let alias = filter.inner_join_alias("intake_issues");
-        let index = filter.bind(list);
-        filter
-            .parts
-            .push(format!("{alias}.status = ANY(${index}::text[])"));
+        let statuses = post_status_list(&value)?;
+        if statuses.is_empty() {
+            filter.empty = true;
+        } else {
+            // `issue_intake__status__in`: a JOIN, with no `deleted_at` child,
+            // so several intake rows for one issue multiply the count.
+            let alias = filter.inner_join_alias("intake_issues");
+            let index = filter.bind(statuses);
+            filter
+                .parts
+                .push(format!("{alias}.status = ANY(${index}::integer[])"));
+        }
     }
     if present("sub_issue") {
         let toggle = values("sub_issue")
@@ -701,6 +724,68 @@ fn post_value(value: Option<&Value>) -> PostValue {
             }
         }
     }
+}
+
+/// Django's `IntegerField` coercion of the value assigned to
+/// `issue_intake__status__in` (`issue_filters.py:348-376`): a string iterates
+/// character by character, a list iterates its elements (skipping `None`), and
+/// a dict iterates its keys.
+fn post_status_list(value: &Value) -> Result<Vec<i32>, Failure> {
+    fn parse(text: &str) -> Result<i32, Failure> {
+        text.trim()
+            .parse::<i32>()
+            .map_err(|_| format!("Field 'status' expected a number but got {text:?}"))
+    }
+    fn push_item(out: &mut Vec<i32>, item: &Value) -> Result<(), Failure> {
+        match item {
+            Value::Null => {}
+            Value::Bool(true) => out.push(1),
+            Value::Bool(false) => out.push(0),
+            Value::Number(number) => {
+                if let Some(integer) = number.as_i64() {
+                    out.push(i32::try_from(integer).map_err(|_| {
+                        format!("Field 'status' expected a number but got {integer}")
+                    })?);
+                } else if let Some(integer) = number.as_u64() {
+                    out.push(i32::try_from(integer).map_err(|_| {
+                        format!("Field 'status' expected a number but got {integer}")
+                    })?);
+                } else if let Some(float) = number.as_f64() {
+                    out.push(float.trunc() as i32);
+                } else {
+                    return Err(format!("Field 'status' expected a number but got {number}"));
+                }
+            }
+            Value::String(text) => out.push(parse(text)?),
+            other => {
+                return Err(format!(
+                    "Field 'status' expected a number but got {}",
+                    item_text(other)
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut statuses = Vec::new();
+    match value {
+        Value::String(text) => {
+            for ch in text.chars() {
+                statuses.push(parse(&ch.to_string())?);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                push_item(&mut statuses, item)?;
+            }
+        }
+        Value::Object(map) => {
+            for key in map.keys() {
+                statuses.push(parse(key)?);
+            }
+        }
+        _ => {}
+    }
+    Ok(statuses)
 }
 
 /// `str()` of a JSON value as Python renders it in a `ValidationError` or an
@@ -1060,7 +1145,11 @@ async fn build_graph_plot(
     if y_axis == "issue_count" {
         select.push_str(", COUNT(*)::bigint AS count");
     } else {
-        select.push_str(", SUM(CAST(ep_sum.value AS double precision)) AS estimate");
+        // `Sum(estimate_value_as_float())` (`analytics_plot.py:112`): the
+        // numeric-decimal CASE from `plane/utils/estimate.py`, so a non-numeric
+        // points estimate such as `"M = 2"` is NULL and skipped by SUM.
+        let estimate = plane_core::estimate::estimate_value_as_float_sql("ep_sum.value");
+        select.push_str(&format!(", SUM({estimate}) AS estimate"));
         joins.push_str(" LEFT JOIN estimate_points ep_sum ON ep_sum.id = i.estimate_point_id");
     }
     // `extract_axis` always names the axis `dimension`, and
@@ -1239,15 +1328,6 @@ fn x_header(axis: &str) -> &'static str {
     }
 }
 
-/// The segment-column name. `analytic_plot_export.py:278-282` reads
-/// `label_details` for a module segment, so a module id is never resolved here.
-fn display_segment(value: &str, axis: &str, details: &Details) -> String {
-    if axis == MODULE_ID {
-        return value.to_string();
-    }
-    display(value, axis, details)
-}
-
 fn display(value: &str, axis: &str, details: &Details) -> String {
     let list = match axis {
         ASSIGNEE_ID => Some(&details.assignees),
@@ -1325,19 +1405,6 @@ fn segmented_rows(
             }
         }
     }
-    // Upstream bug kept (`analytic_plot_export.py:278-282`): the module
-    // segment branch iterates `label_details`, not `module_details`, and reads
-    // `mod[MODULE_ID]`. When labels were requested too (`x_axis` is
-    // `labels__id`, the only way `label_details` is non-empty here) and a
-    // label row exists, the first iteration raises `KeyError`, the task logs
-    // it and no e-mail is sent. An empty distribution never enters the loop.
-    if segment == MODULE_ID
-        && x_axis == LABEL_ID
-        && !details.labels.is_empty()
-        && !segment_zero.is_empty()
-    {
-        return Err("KeyError: 'issue_module__module_id'".to_string());
-    }
     let mut row_zero = vec![
         CsvValue::Text(x_header(x_axis).to_string()),
         CsvValue::Text(if y_axis == "issue_count" {
@@ -1348,7 +1415,7 @@ fn segmented_rows(
     ];
     for value in &segment_zero {
         row_zero.push(match value {
-            Some(value) => CsvValue::Text(display_segment(value, segment, details)),
+            Some(value) => CsvValue::Text(display(value, segment, details)),
             None => CsvValue::Null,
         });
     }
@@ -1527,6 +1594,49 @@ mod tests {
     }
 
     #[test]
+    fn intake_status_post_reads_intake_status_and_inbox_replaces_it() {
+        let mut filter = Filter::default();
+        let data = serde_json::json!({"intake_status": [1, 2]});
+        let object = data.as_object().expect("object");
+        build_filters(&mut filter, object).expect("filters");
+        assert!(filter.joins_sql().contains("intake_issues"));
+        assert!(
+            filter
+                .parts
+                .iter()
+                .any(|part| part.contains(".status = ANY($1::integer[])")),
+            "{:?}",
+            filter.parts
+        );
+        assert_eq!(filter.params.len(), 1);
+
+        let mut filter = Filter::default();
+        let data = serde_json::json!({"intake_status": "null"});
+        build_filters(&mut filter, data.as_object().expect("object")).expect("filters");
+        assert!(filter.parts.is_empty());
+        assert!(filter.joins.is_empty());
+
+        let mut filter = Filter::default();
+        let data = serde_json::json!({"intake_status": [1], "inbox_status": [2]});
+        build_filters(&mut filter, data.as_object().expect("object")).expect("filters");
+        assert_eq!(filter.joins.len(), 1, "one shared intake join");
+        assert_eq!(filter.params.len(), 1, "inbox_status replaces the value");
+    }
+
+    #[test]
+    fn post_status_list_follows_django_integer_coercion() {
+        assert_eq!(
+            post_status_list(&serde_json::json!([-2, "0", null, true])).expect("statuses"),
+            vec![-2, 0, 1]
+        );
+        assert_eq!(
+            post_status_list(&serde_json::json!("1")).expect("chars"),
+            vec![1]
+        );
+        assert!(post_status_list(&serde_json::json!(["x"])).is_err());
+    }
+
+    #[test]
     fn an_axis_without_a_filter_adds_a_left_join() {
         let filter = Filter::default();
         let mut joins = String::new();
@@ -1565,20 +1675,54 @@ mod tests {
     }
 
     #[test]
-    fn a_module_segment_with_labels_raises_the_upstream_key_error() {
+    fn a_module_segment_header_uses_module_details() {
         let details = Details {
-            labels: vec![("id".to_string(), "bug".to_string())],
+            modules: vec![("module-1".to_string(), "Launch Plan".to_string())],
             ..Details::default()
         };
         let distribution = vec![(
-            "label".to_string(),
+            "High".to_string(),
             vec![PlotRow {
-                segment: Some("module".to_string()),
+                segment: Some("module-1".to_string()),
+                count: Some(3),
+                estimate: None,
+            }],
+        )];
+        let rows = segmented_rows(
+            &distribution,
+            "priority",
+            "issue_count",
+            MODULE_ID,
+            "count",
+            &details,
+        )
+        .expect("rows");
+        assert_eq!(
+            rows[0],
+            vec![
+                CsvValue::Text("Priority".to_string()),
+                CsvValue::Text("Issue Count".to_string()),
+                CsvValue::Text("Launch Plan".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_segment_with_labels_still_resolves_module_names() {
+        let details = Details {
+            labels: vec![("label-1".to_string(), "bug".to_string())],
+            modules: vec![("module-1".to_string(), "Launch Plan".to_string())],
+            ..Details::default()
+        };
+        let distribution = vec![(
+            "label-1".to_string(),
+            vec![PlotRow {
+                segment: Some("module-1".to_string()),
                 count: Some(1),
                 estimate: None,
             }],
         )];
-        let error = segmented_rows(
+        let rows = segmented_rows(
             &distribution,
             LABEL_ID,
             "issue_count",
@@ -1586,8 +1730,8 @@ mod tests {
             "count",
             &details,
         )
-        .expect_err("KeyError");
-        assert!(error.contains("KeyError"));
+        .expect("rows");
+        assert_eq!(rows[0][2], CsvValue::Text("Launch Plan".to_string()));
     }
 
     #[test]

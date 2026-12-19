@@ -132,6 +132,7 @@ async fn sign_in(ctx: &ViewCtx<'_>, is_space: bool) -> Result<ViewResponse, View
         password.unwrap_or_default(),
         false,
         is_space,
+        next_path.as_deref(),
     )
     .await
     {
@@ -196,6 +197,7 @@ async fn sign_up(ctx: &ViewCtx<'_>, is_space: bool) -> Result<ViewResponse, View
         password.unwrap_or_default(),
         true,
         is_space,
+        next_path.as_deref(),
     )
     .await
     {

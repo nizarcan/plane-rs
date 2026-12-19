@@ -34,9 +34,9 @@
 //!   where `new_estimate` is `None`).
 //! * **`track_closed_to` uses `State.objects.get`** (`:570`), not `filter`:
 //!   a missing/soft-deleted/triage state aborts every activity of the call.
-//! * **`create_comment_reaction_activity` unpacks `None`** (`:1191-1199`) when
-//!   no reaction row matches, and `IssueComment.objects.get` raises when the
-//!   comment is gone: both abort the call.
+//! * **`create_comment_reaction_activity` returns early** when no reaction row
+//!   matches (`:1191-1201`); `IssueComment.objects.get` still raises when the
+//!   comment is gone and aborts the call.
 //! * **`track_description` refreshes the previous activity instead of adding
 //!   one** when the newest activity is a `description` row by the same actor
 //!   (`:89-96`); `save(update_fields=["created_at"])` leaves `updated_at`
@@ -2506,10 +2506,9 @@ async fn create_comment_reaction_activity(
         )
         .await
         .map_err(db)?;
-    // `comment_reaction_id, comment_id = (...).first()` (`:1191-1199`): no row
-    // is a `TypeError`, not a skip.
+    // `if reaction_data is None: return` (`:1198-1199`).
     let Some(row) = row else {
-        return python("TypeError: cannot unpack non-iterable NoneType object");
+        return Ok(());
     };
     let reaction_id: Uuid = row.get(0);
     let comment_id: Uuid = row.get(1);

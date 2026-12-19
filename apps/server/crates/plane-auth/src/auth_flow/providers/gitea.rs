@@ -46,31 +46,25 @@ pub struct GiteaProvider {
 }
 
 impl GiteaProvider {
-    /// `GiteaOAuthProvider.__init__` (`gitea.py:24-86`).
+    /// `GiteaOAuthProvider.__init__` (`gitea.py:24-86`), including
+    /// `IS_GITEA_ENABLED == "1"` (`:43-59`).
     ///
     /// # Errors
     ///
-    /// [`AuthFlowError`] holding `GITEA_NOT_CONFIGURED` for a missing id,
-    /// secret or host (`:42-46`) and for a host that does not parse to an
-    /// `http`/`https` URL (`:51-56`).
+    /// [`AuthFlowError`] holding `GITEA_NOT_CONFIGURED` when the provider is
+    /// disabled or a credential/host is missing (`:43-48`), and for a host
+    /// that does not parse to an `http`/`https` URL (`:49-59`).
     pub fn new(
         ctx: &RequestContext,
         config: &GiteaConfiguration,
         state: Option<&str>,
     ) -> Result<Self, AuthFlowError> {
-        let (Some(client_id), Some(client_secret), Some(host)) = (
-            config
-                .client_id
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config
-                .client_secret
-                .as_deref()
-                .filter(|value| !value.is_empty()),
-            config.host.as_deref().filter(|value| !value.is_empty()),
-        ) else {
+        if !config.configured() {
             return Err(AuthFlowError::new(AuthErrorCode::GiteaNotConfigured));
-        };
+        }
+        let client_id = config.client_id.as_deref().unwrap_or_default();
+        let client_secret = config.client_secret.as_deref().unwrap_or_default();
+        let host = config.host.as_deref().unwrap_or_default();
         // `urlparse(GITEA_HOST)`: a missing or unsupported scheme is
         // `GITEA_NOT_CONFIGURED` with the plain message (`:48-56`).
         let Ok(parsed) = plane_net::pyurl::urlsplit(host) else {

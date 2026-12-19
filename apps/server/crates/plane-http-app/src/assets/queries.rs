@@ -513,7 +513,8 @@ plane_query! {
     ///
     /// Bind order: `$1` member id, `$2` project ids, `$3` workspace ids.
     PROJECT_MEMBERSHIPS_FOR_USER = "assets_project_memberships_for_user",
-    "SELECT pm.\"project_id\", pm.\"role\", p.\"guest_view_all_features\" \
+    "SELECT pm.\"project_id\", pm.\"workspace_id\", pm.\"role\", \
+     p.\"guest_view_all_features\" \
      FROM project_members pm \
      INNER JOIN projects p ON (pm.\"project_id\" = p.\"id\") \
      WHERE pm.\"deleted_at\" IS NULL AND pm.\"member_id\" = $1 \
@@ -522,6 +523,7 @@ plane_query! {
      ORDER BY pm.\"created_at\" DESC",
     [
         ("project_id", Uuid),
+        ("workspace_id", Uuid),
         ("role", Int2),
         ("guest_view_all_features", Bool),
     ]
@@ -608,11 +610,259 @@ plane_query! {
     "SELECT pm.\"role\" \
      FROM project_members pm \
      WHERE pm.\"deleted_at\" IS NULL AND pm.\"is_active\" \
-       AND pm.\"member_id\" = $1 AND pm.\"project_id\" = $2 \
-       AND pm.\"workspace_id\" = $3 \
-     ORDER BY pm.\"created_at\" DESC \
-     LIMIT 1",
+       AND pm.\"member_id\" = $1 AND pm.\"project_id\" = ANY($2) \
+       AND pm.\"workspace_id\" = $3",
     [("role", Int2)]
+}
+
+plane_query! {
+    /// `Issue.all_objects.filter(pk=asset.issue_id).values_list("project_id",
+    /// flat=True)` for `get_owning_project_ids` (`v2.py:47-53`). `all_objects`
+    /// has no soft-deletion predicate.
+    ///
+    /// Bind order: `$1` issue id.
+    ISSUE_ANY_STATE_PROJECT_ID_BY_PK = "assets_issue_any_state_project_id_by_pk",
+    "SELECT i.\"project_id\" FROM issues i WHERE i.\"id\" = $1 LIMIT 1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `IssueComment.all_objects.filter(pk=asset.comment_id).values_list(
+    /// "project_id", flat=True)` (`v2.py:50`).
+    ///
+    /// Bind order: `$1` comment id.
+    COMMENT_ANY_STATE_PROJECT_ID_BY_PK =
+        "assets_comment_any_state_project_id_by_pk",
+    "SELECT c.\"project_id\" FROM issue_comments c WHERE c.\"id\" = $1 LIMIT 1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `ProjectPage.all_objects.filter(page_id=asset.page_id).values_list(
+    /// "project_id", flat=True)` (`v2.py:52`): every link, soft-deleted ones
+    /// included.
+    ///
+    /// Bind order: `$1` page id.
+    PROJECT_PAGE_ANY_STATE_PROJECT_IDS_BY_PAGE =
+        "assets_project_page_any_state_project_ids_by_page",
+    "SELECT pp.\"project_id\" FROM project_pages pp WHERE pp.\"page_id\" = $1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(pk=…).values_list("project_id", flat=True)
+    /// .first()` (`v2.py:154-155`, `get_entity_project_id`). The soft-deletion
+    /// manager filters `issues.deleted_at IS NULL`.
+    ///
+    /// Bind order: `$1` issue id.
+    ISSUE_OWNING_PROJECT_ID = "assets_issue_owning_project_id",
+    "SELECT i.\"project_id\" FROM issues i \
+     WHERE i.\"deleted_at\" IS NULL AND i.\"id\" = $1 LIMIT 1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `IssueComment.objects.filter(pk=…).values_list("project_id",
+    /// flat=True).first()` (`v2.py:156-157`).
+    ///
+    /// Bind order: `$1` comment id.
+    COMMENT_OWNING_PROJECT_ID = "assets_comment_owning_project_id",
+    "SELECT c.\"project_id\" FROM issue_comments c \
+     WHERE c.\"deleted_at\" IS NULL AND c.\"id\" = $1 LIMIT 1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `ProjectPage.objects.filter(page_id=…,
+    /// project__project_projectmember__member=user,
+    /// project__project_projectmember__is_active=True).values_list(
+    /// "project_id", flat=True).first()` (`v2.py:158-167`).
+    ///
+    /// The manager adds `project_pages.deleted_at IS NULL`; the relation joins
+    /// do not add `project_members.deleted_at` (`PROJECT_MEMBER_*` elsewhere is
+    /// explicit on its own manager). `ProjectPage.Meta.ordering =
+    /// ("-created_at",)` is what `.first()` applies.
+    ///
+    /// Bind order: `$1` page id, `$2` member id.
+    PAGE_OWNING_PROJECT_ID = "assets_page_owning_project_id",
+    "SELECT pp.\"project_id\" FROM project_pages pp \
+     INNER JOIN projects p ON p.\"id\" = pp.\"project_id\" \
+     INNER JOIN project_members pm ON pm.\"project_id\" = p.\"id\" \
+     WHERE pp.\"deleted_at\" IS NULL AND pp.\"page_id\" = $1 \
+       AND pm.\"member_id\" = $2 AND pm.\"is_active\" \
+     ORDER BY pp.\"created_at\" DESC LIMIT 1",
+    [("project_id", Uuid)]
+}
+
+plane_query! {
+    /// The owner join of `FileAsset.is_project_accessible_to`
+    /// (`plane/db/models/asset.py:134-150`), batched for a list of asset rows:
+    /// `issue__project_id`, `issue__created_by_id` through the asset's
+    /// `issue_id`. The join is a plain `issues` join (no `deleted_at` manager).
+    ///
+    /// Bind order: `$1` issue ids.
+    ISSUE_OWNERS_FOR_ASSETS = "assets_issue_owners_for_assets",
+    "SELECT i.\"id\", i.\"project_id\", i.\"created_by_id\" FROM issues i \
+     WHERE i.\"id\" = ANY($1::uuid[])",
+    [("id", Uuid), ("project_id", Uuid), ("created_by_id", Uuid)]
+}
+
+plane_query! {
+    /// The comment half of the owner joins: `comment__project_id`,
+    /// `comment__issue__created_by_id`. `issue_comments` joins its issue with
+    /// a LEFT JOIN because the comment's issue FK is nullable in principle and
+    /// Django renders the relation as LEFT OUTER JOIN.
+    ///
+    /// Bind order: `$1` comment ids.
+    COMMENT_OWNERS_FOR_ASSETS = "assets_comment_owners_for_assets",
+    "SELECT c.\"id\", c.\"project_id\", ci.\"created_by_id\" \
+     FROM issue_comments c \
+     LEFT JOIN issues ci ON ci.\"id\" = c.\"issue_id\" \
+     WHERE c.\"id\" = ANY($1::uuid[])",
+    [
+        ("id", Uuid),
+        ("project_id", Uuid),
+        ("created_by_id", Uuid),
+    ]
+}
+
+plane_query! {
+    /// The page half of the owner joins: the correlated subquery
+    /// `ProjectPage.objects.filter(page_id=OuterRef("page_id")).values(
+    /// "project_id")[:1]` (`asset.py:137-139`), batched. `ProjectPage.objects`
+    /// filters `deleted_at IS NULL` and `Meta.ordering = ("-created_at",)`
+    /// makes `.first()` the newest link per page.
+    ///
+    /// Bind order: `$1` page ids.
+    PAGE_PROJECTS_FOR_ASSETS = "assets_page_projects_for_assets",
+    "SELECT pp.\"page_id\", pp.\"project_id\" FROM project_pages pp \
+     WHERE pp.\"deleted_at\" IS NULL AND pp.\"page_id\" = ANY($1::uuid[]) \
+     ORDER BY pp.\"created_at\" DESC",
+    [("page_id", Uuid), ("project_id", Uuid)]
+}
+
+plane_query! {
+    /// `DraftIssue.objects.filter(pk=…, workspace_id=…, created_by=user)
+    /// .exists()` (`v2.py:115-116`). The soft-deletion manager filters
+    /// `draft_issues.deleted_at IS NULL`.
+    ///
+    /// Bind order: `$1` draft issue id, `$2` workspace id, `$3` creator id.
+    DRAFT_ISSUE_BINDABLE = "assets_draft_issue_bindable",
+    "SELECT EXISTS (SELECT 1 FROM draft_issues d \
+     WHERE d.\"deleted_at\" IS NULL AND d.\"id\" = $1 \
+       AND d.\"workspace_id\" = $2 AND d.\"created_by_id\" = $3) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(pk=…, workspace_id=…, project_id=…).exists()` in
+    /// `can_bind_asset` (`v2.py:117-142`) when the caller passed a project id.
+    ///
+    /// Bind order: `$1` issue id, `$2` workspace id, `$3` project id.
+    ISSUE_BINDABLE_IN_PROJECT = "assets_issue_bindable_in_project",
+    "SELECT EXISTS (SELECT 1 FROM issues i \
+     WHERE i.\"deleted_at\" IS NULL AND i.\"id\" = $1 \
+       AND i.\"workspace_id\" = $2 AND i.\"project_id\" = $3) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `Issue.objects.filter(pk=…, workspace_id=…, project__project_projectmember
+    /// __member=user, project__project_projectmember__is_active=True).exists()`
+    /// (`v2.py:125-132`) when no project id was supplied.
+    ///
+    /// Bind order: `$1` issue id, `$2` workspace id, `$3` member id.
+    ISSUE_BINDABLE_FOR_MEMBER = "assets_issue_bindable_for_member",
+    "SELECT EXISTS (SELECT 1 FROM issues i \
+     INNER JOIN projects p ON p.\"id\" = i.\"project_id\" \
+     INNER JOIN project_members pm ON pm.\"project_id\" = p.\"id\" \
+     WHERE i.\"deleted_at\" IS NULL AND i.\"id\" = $1 \
+       AND i.\"workspace_id\" = $2 AND pm.\"member_id\" = $3 \
+       AND pm.\"is_active\") AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `IssueComment.objects.filter(pk=…, workspace_id=…,
+    /// project_id=…).exists()` in `can_bind_asset`.
+    ///
+    /// Bind order: `$1` comment id, `$2` workspace id, `$3` project id.
+    COMMENT_BINDABLE_IN_PROJECT = "assets_comment_bindable_in_project",
+    "SELECT EXISTS (SELECT 1 FROM issue_comments c \
+     WHERE c.\"deleted_at\" IS NULL AND c.\"id\" = $1 \
+       AND c.\"workspace_id\" = $2 AND c.\"project_id\" = $3) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `IssueComment.objects.filter(pk=…, workspace_id=…,
+    /// project__project_projectmember__member=user,
+    /// project__project_projectmember__is_active=True).exists()`.
+    ///
+    /// Bind order: `$1` comment id, `$2` workspace id, `$3` member id.
+    COMMENT_BINDABLE_FOR_MEMBER = "assets_comment_bindable_for_member",
+    "SELECT EXISTS (SELECT 1 FROM issue_comments c \
+     INNER JOIN projects p ON p.\"id\" = c.\"project_id\" \
+     INNER JOIN project_members pm ON pm.\"project_id\" = p.\"id\" \
+     WHERE c.\"deleted_at\" IS NULL AND c.\"id\" = $1 \
+       AND c.\"workspace_id\" = $2 AND pm.\"member_id\" = $3 \
+       AND pm.\"is_active\") AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `Page.objects.filter(pk=…, workspace_id=…, project_pages__project_id=…,
+    /// project_pages__deleted_at__isnull=True).exists()`.
+    ///
+    /// Bind order: `$1` page id, `$2` workspace id, `$3` project id.
+    PAGE_BINDABLE_IN_PROJECT = "assets_page_bindable_in_project",
+    "SELECT EXISTS (SELECT 1 FROM pages p \
+     INNER JOIN project_pages pp ON pp.\"page_id\" = p.\"id\" \
+     WHERE p.\"deleted_at\" IS NULL AND p.\"id\" = $1 \
+       AND p.\"workspace_id\" = $2 AND pp.\"project_id\" = $3 \
+       AND pp.\"deleted_at\" IS NULL) AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// `Page.objects.filter(pk=…, workspace_id=…,
+    /// project_pages__project__project_projectmember__member=user,
+    /// project_pages__project__project_projectmember__is_active=True,
+    /// project_pages__deleted_at__isnull=True).exists()`.
+    ///
+    /// Bind order: `$1` page id, `$2` workspace id, `$3` member id.
+    PAGE_BINDABLE_FOR_MEMBER = "assets_page_bindable_for_member",
+    "SELECT EXISTS (SELECT 1 FROM pages p \
+     INNER JOIN project_pages pp ON pp.\"page_id\" = p.\"id\" \
+     INNER JOIN projects pj ON pj.\"id\" = pp.\"project_id\" \
+     INNER JOIN project_members pm ON pm.\"project_id\" = pj.\"id\" \
+     WHERE p.\"deleted_at\" IS NULL AND p.\"id\" = $1 \
+       AND p.\"workspace_id\" = $2 AND pp.\"deleted_at\" IS NULL \
+       AND pm.\"member_id\" = $3 AND pm.\"is_active\") AS \"exists\"",
+    [("exists", Bool)]
+}
+
+plane_query! {
+    /// The restricted-guest half of `can_bind_asset` for an issue:
+    /// `Issue.objects.filter(pk=…).values_list("id", "project_id").first()`.
+    ///
+    /// Bind order: `$1` issue id.
+    ISSUE_BIND_TARGET = "assets_issue_bind_target",
+    "SELECT i.\"id\", i.\"project_id\" FROM issues i \
+     WHERE i.\"deleted_at\" IS NULL AND i.\"id\" = $1 LIMIT 1",
+    [("id", Uuid), ("project_id", Uuid)]
+}
+
+plane_query! {
+    /// The restricted-guest half of `can_bind_asset` for a comment:
+    /// `IssueComment.objects.filter(pk=…).values_list("issue_id", "project_id")
+    /// .first()`.
+    ///
+    /// Bind order: `$1` comment id.
+    COMMENT_BIND_TARGET = "assets_comment_bind_target",
+    "SELECT c.\"issue_id\", c.\"project_id\" FROM issue_comments c \
+     WHERE c.\"deleted_at\" IS NULL AND c.\"id\" = $1 LIMIT 1",
+    [("issue_id", Uuid), ("project_id", Uuid)]
 }
 
 /// Every catalogued statement of this group, in declaration order.
@@ -633,4 +883,22 @@ pub static ALL_QUERIES: &[&Query] = &[
     &ISSUES_OWNED_BY_USER,
     &COMMENT_ISSUE_IDS,
     &PROJECT_MEMBER_ROLE_BY_IDS,
+    &ISSUE_ANY_STATE_PROJECT_ID_BY_PK,
+    &COMMENT_ANY_STATE_PROJECT_ID_BY_PK,
+    &PROJECT_PAGE_ANY_STATE_PROJECT_IDS_BY_PAGE,
+    &ISSUE_OWNING_PROJECT_ID,
+    &COMMENT_OWNING_PROJECT_ID,
+    &PAGE_OWNING_PROJECT_ID,
+    &ISSUE_OWNERS_FOR_ASSETS,
+    &COMMENT_OWNERS_FOR_ASSETS,
+    &PAGE_PROJECTS_FOR_ASSETS,
+    &DRAFT_ISSUE_BINDABLE,
+    &ISSUE_BINDABLE_IN_PROJECT,
+    &ISSUE_BINDABLE_FOR_MEMBER,
+    &COMMENT_BINDABLE_IN_PROJECT,
+    &COMMENT_BINDABLE_FOR_MEMBER,
+    &PAGE_BINDABLE_IN_PROJECT,
+    &PAGE_BINDABLE_FOR_MEMBER,
+    &ISSUE_BIND_TARGET,
+    &COMMENT_BIND_TARGET,
 ];

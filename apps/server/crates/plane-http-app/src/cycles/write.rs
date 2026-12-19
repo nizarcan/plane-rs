@@ -443,19 +443,17 @@ struct CycleBody {
     sort_order: Option<f64>,
     external_source: Option<String>,
     external_id: Option<String>,
-    progress_snapshot: Option<JsonText>,
     logo_props: Option<JsonText>,
     timezone: Option<String>,
     version: Option<i64>,
-    deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Which nullable fields the body carried (`null` included), so a PATCH can
 /// distinguish "absent" from "clear it".
+#[derive(Default)]
 struct CyclePresence {
     start_date: bool,
     end_date: bool,
-    deleted_at: bool,
     external_source: bool,
     external_id: bool,
 }
@@ -484,11 +482,13 @@ async fn validate_cycle(
     partial: bool,
     url_project_id: Uuid,
     instance_project_id: Option<Uuid>,
+    instance_dates: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
 ) -> Result<Result<ValidatedCycle, ViewResponse>, ViewError> {
     let mut serializer = Serializer::new(ctx, partial)?;
 
-    // `_meta.fields` order — the generated table's order.
-    let deleted_at = serializer.datetime_field("deleted_at", true);
+    // `_meta.fields` order — `deleted_at` and `progress_snapshot` are
+    // read-only now (`plane/app/serializers/cycle.py:41-55`), so DRF never
+    // reads them from the request body.
     let name = serializer.char_field(
         "name",
         CharOptions {
@@ -532,7 +532,6 @@ async fn validate_cycle(
             max_length: Some(255),
         },
     );
-    let progress_snapshot = serializer.json_field("progress_snapshot", false);
     let logo_props = serializer.json_field("logo_props", false);
     let timezone = serializer.choice_field("timezone", false, false, TIMEZONES.as_slice());
     let version = serializer.integer_field(
@@ -551,7 +550,6 @@ async fn validate_cycle(
     let presence = CyclePresence {
         start_date: values.contains("start_date"),
         end_date: values.contains("end_date"),
-        deleted_at: values.contains("deleted_at"),
         external_source: values.contains("external_source"),
         external_id: values.contains("external_id"),
     };
@@ -565,27 +563,55 @@ async fn validate_cycle(
         sort_order,
         external_source,
         external_id,
-        progress_snapshot,
         logo_props,
         timezone,
         version,
-        deleted_at,
     };
 
-    if let (Some(start), Some(end)) = (body.start_date, body.end_date) {
-        if start > end {
+    // `if data.get("start_date") > data.get("end_date")` (`cycle.py:17-21`).
+    if let (Some(start), Some(end)) = (body.start_date, body.end_date)
+        && start > end
+    {
+        return Ok(Err(write::field_string_error(
+            "non_field_errors",
+            "Start date cannot exceed end date",
+        )));
+    }
+
+    // `validate_range(data, self.instance, "start_date", "end_date")`
+    // (`cycle.py:22`, `utils/date_range.py:22-39`): only PATCHes that touch a
+    // date are checked, and a missing side falls back to the stored instance.
+    let active_timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+    if !(instance_dates.is_some() && !presence.start_date && !presence.end_date) {
+        let start_day = if presence.start_date {
+            body.start_date
+                .map(|value| value.with_timezone(&active_timezone).date_naive())
+        } else {
+            instance_dates.and_then(|(start, _)| start)
+        };
+        let end_day = if presence.end_date {
+            body.end_date
+                .map(|value| value.with_timezone(&active_timezone).date_naive())
+        } else {
+            instance_dates.and_then(|(_, end)| end)
+        };
+        if let (Some(start_day), Some(end_day)) = (start_day, end_day)
+            && plane_core::date_range::range_too_long(start_day, end_day)
+        {
             return Ok(Err(write::field_string_error(
                 "non_field_errors",
-                "Start date cannot exceed end date",
+                &plane_core::date_range::range_error_message(),
             )));
         }
+    }
+
+    if let (Some(start), Some(end)) = (body.start_date, body.end_date) {
         let project_id = initial_project_id(ctx)?
             .or(instance_project_id)
             .unwrap_or(url_project_id);
         let project = load_project(client, project_id).await?;
         let timezone = timezone_of(&project.timezone)?;
         let now = write::now();
-        let active_timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
         let start_day = start.with_timezone(&active_timezone).date_naive();
         let end_day = end.with_timezone(&active_timezone).date_naive();
         body.start_date = Some(convert_to_utc(start_day, timezone, true, now));
@@ -620,12 +646,16 @@ async fn publish_model_activity(
     cycle_id: Uuid,
     current_instance: Option<String>,
     user: Uuid,
+    requested_data: Option<plane_jobs::celery::args::TaskArg>,
 ) -> Result<(), ViewError> {
     let task = plane_jobs::celery::task_name::MODEL_ACTIVITY;
     let message = tasks::model_activity(ModelActivityCall {
         model_name: "cycle".to_owned(),
         model_id: cycle_id.to_string(),
-        requested_data: write::request_data_arg(ctx)?,
+        requested_data: match requested_data {
+            Some(value) => value,
+            None => write::request_data_arg(ctx)?,
+        },
         current_instance,
         actor_id: user,
         slug: slug.to_owned(),
@@ -658,10 +688,11 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
 
         let client = client(ctx)?;
         let params = params(ctx)?;
-        let validated = match validate_cycle(ctx, client, false, params.project_id, None).await? {
-            Ok(validated) => validated,
-            Err(response) => return Ok(response),
-        };
+        let validated =
+            match validate_cycle(ctx, client, false, params.project_id, None, None).await? {
+                Ok(validated) => validated,
+                Err(response) => return Ok(response),
+            };
         let project = load_project(client, params.project_id).await?;
         let timezone = timezone_of(&project.timezone)?;
         let body = validated.body;
@@ -684,7 +715,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             updated_at: now,
             created_by_id: audit.created_by_id,
             updated_by_id: audit.updated_by_id,
-            deleted_at: body.deleted_at,
+            deleted_at: None,
             id: Uuid::new_v4(),
             project_id: params.project_id,
             workspace_id: project.workspace_id,
@@ -697,7 +728,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             sort_order,
             external_source: body.external_source.clone(),
             external_id: body.external_id.clone(),
-            progress_snapshot: body.progress_snapshot.clone().unwrap_or_else(empty_object),
+            progress_snapshot: empty_object(),
             archived_at: None,
             logo_props: body.logo_props.clone().unwrap_or_else(empty_object),
             timezone: body.timezone.clone().unwrap_or_else(|| "UTC".to_owned()),
@@ -741,7 +772,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
                 "TypeError: 'NoneType' object is not subscriptable".to_owned(),
             ));
         };
-        publish_model_activity(ctx, &params.slug, cycle.id, None, params.user_id).await?;
+        publish_model_activity(ctx, &params.slug, cycle.id, None, params.user_id, None).await?;
         render_write_row(&row, timezone, 201)
     })
 }
@@ -773,19 +804,59 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         }
         let current_instance = current_instance_json(&row)?;
 
-        if row.end_date.is_some_and(|end| end < now) && !has_key(ctx.data()?, "sort_order") {
-            return Ok(base::error_body(
-                400,
-                "The Cycle has already been completed so it cannot be edited",
-            ));
-        }
-
-        let validated =
-            match validate_cycle(ctx, client, true, params.project_id, Some(row.project_id)).await?
+        let completed = row.end_date.is_some_and(|end| end < now);
+        let (validated, activity_request_data) = if completed {
+            if !has_key(ctx.data()?, "sort_order") {
+                return Ok(base::error_body(
+                    400,
+                    "The Cycle has already been completed so it cannot be edited",
+                ));
+            }
+            // Only `sort_order` may change on a completed cycle: Python
+            // reassigns `request_data = {"sort_order": …}` and passes that to
+            // both the serializer and `model_activity` (`cycle/base.py:357-375`).
+            let mut serializer = Serializer::new(ctx, true)?;
+            let sort_order = serializer.float_field("sort_order", false);
+            if let Err(errors) = serializer.finish() {
+                return Ok(errors.into_response());
+            }
+            let raw = write::request_data_value(ctx)?;
+            let sort_value = raw
+                .get("sort_order")
+                .cloned()
+                .unwrap_or_else(|| Json::from(""));
+            let mut request_data = PyDict::new();
+            request_data.insert(PyStr::new("sort_order"), sort_value);
+            let requested = plane_jobs::celery::args::TaskArg::Json(Json::Dict(request_data));
+            (
+                ValidatedCycle {
+                    body: CycleBody {
+                        sort_order,
+                        ..CycleBody::default()
+                    },
+                    presence: CyclePresence::default(),
+                },
+                Some(requested),
+            )
+        } else {
+            let validated = match validate_cycle(
+                ctx,
+                client,
+                true,
+                params.project_id,
+                Some(row.project_id),
+                Some((
+                    row.start_date.map(|value| value.date_naive()),
+                    row.end_date.map(|value| value.date_naive()),
+                )),
+            )
+            .await?
             {
                 Ok(validated) => validated,
                 Err(response) => return Ok(response),
             };
+            (validated, None)
+        };
         let body = validated.body;
         let presence = validated.presence;
 
@@ -828,9 +899,6 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         if presence.external_id {
             cycle.external_id = body.external_id;
         }
-        if let Some(progress_snapshot) = body.progress_snapshot {
-            cycle.progress_snapshot = progress_snapshot;
-        }
         if let Some(logo_props) = body.logo_props {
             cycle.logo_props = logo_props;
         }
@@ -839,9 +907,6 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
         }
         if let Some(version) = body.version {
             cycle.version = version_i32(Some(version))?;
-        }
-        if presence.deleted_at {
-            cycle.deleted_at = body.deleted_at;
         }
         // H01: only `updated_by`/`updated_at` change on an update.
         cycle.updated_at = write::now();
@@ -891,6 +956,7 @@ pub fn partial_update<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
             pk,
             Some(current_instance),
             params.user_id,
+            activity_request_data,
         )
         .await?;
         render_write_row(&row, timezone, 200)

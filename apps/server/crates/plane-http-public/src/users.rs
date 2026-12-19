@@ -18,9 +18,10 @@ use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
 use plane_serializers::RenderCtx;
-use plane_serializers::generated::api_user::UserLiteSerializer;
+use plane_serializers::v1::UserLiteSerializer;
 use uuid::Uuid;
 
+use crate::common::render::user_lite_context;
 use crate::users_queries as queries;
 
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
@@ -53,6 +54,9 @@ pub fn me<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
             &urls,
         )?;
 
+        // Python: `UserLiteSerializer(request.user,
+        // context={"request": request})` (`plane/api/views/user.py:40`).
+        let context = user_lite_context(ctx, client).await?;
         let serializer = UserLiteSerializer {
             id: row.id,
             first_name: &row.first_name,
@@ -63,8 +67,9 @@ pub fn me<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewEr
             display_name: &row.display_name,
         };
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
-        let body = plane_serializers::render(&serializer, &RenderCtx::full(&timezone))
-            .map_err(ViewError::from)?;
+        let body =
+            plane_serializers::render(&serializer, &RenderCtx::full(&timezone).with_v1(context))
+                .map_err(ViewError::from)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }

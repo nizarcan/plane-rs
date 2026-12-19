@@ -4005,10 +4005,6 @@ static PAGES_COLUMNS: &[Column] = &[
         pg_type: PgType::Varchar,
     },
     Column {
-        name: "parent_id",
-        pg_type: PgType::Uuid,
-    },
-    Column {
         name: "archived_at",
         pg_type: PgType::Date,
     },
@@ -4052,7 +4048,7 @@ static PAGES_COLUMNS: &[Column] = &[
 
 static PAGES_QUERY: Query = Query {
     name: "model_pages",
-    sql: "SELECT \"pages\".\"created_at\", \"pages\".\"updated_at\", \"pages\".\"created_by_id\", \"pages\".\"updated_by_id\", \"pages\".\"deleted_at\", \"pages\".\"id\", \"pages\".\"workspace_id\", \"pages\".\"name\", \"pages\".\"description_json\", \"pages\".\"description_binary\", \"pages\".\"description_html\", \"pages\".\"description_stripped\", \"pages\".\"owned_by_id\", \"pages\".\"access\", \"pages\".\"color\", \"pages\".\"parent_id\", \"pages\".\"archived_at\", \"pages\".\"is_locked\", \"pages\".\"view_props\", \"pages\".\"logo_props\", \"pages\".\"is_global\", \"pages\".\"moved_to_page\", \"pages\".\"moved_to_project\", \"pages\".\"sort_order\", \"pages\".\"external_id\", \"pages\".\"external_source\" FROM \"pages\" LIMIT 0",
+    sql: "SELECT \"pages\".\"created_at\", \"pages\".\"updated_at\", \"pages\".\"created_by_id\", \"pages\".\"updated_by_id\", \"pages\".\"deleted_at\", \"pages\".\"id\", \"pages\".\"workspace_id\", \"pages\".\"name\", \"pages\".\"description_json\", \"pages\".\"description_binary\", \"pages\".\"description_html\", \"pages\".\"description_stripped\", \"pages\".\"owned_by_id\", \"pages\".\"access\", \"pages\".\"color\", \"pages\".\"archived_at\", \"pages\".\"is_locked\", \"pages\".\"view_props\", \"pages\".\"logo_props\", \"pages\".\"is_global\", \"pages\".\"moved_to_page\", \"pages\".\"moved_to_project\", \"pages\".\"sort_order\", \"pages\".\"external_id\", \"pages\".\"external_source\" FROM \"pages\" LIMIT 0",
     columns: PAGES_COLUMNS,
 };
 

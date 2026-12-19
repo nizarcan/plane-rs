@@ -26,6 +26,7 @@ on:
     paths:
       - "apps/server/**"
       - "UPSTREAM.toml"
+      - "rust-toolchain.toml"
       - ".github/workflows/server-ci.yml"
   push:
     branches:
@@ -33,6 +34,7 @@ on:
     paths:
       - "apps/server/**"
       - "UPSTREAM.toml"
+      - "rust-toolchain.toml"
       - ".github/workflows/server-ci.yml"
 
 concurrency:
@@ -44,6 +46,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Shared incremental state saves a second entry per job, only to speed up
+  # the one crate that every push changes anyway. The cached dependencies are
+  # what the cache is for; keep it to them.
+  MBX_SHARED_INCREMENTAL: "0"
 
 jobs:
   rust:
@@ -71,21 +77,20 @@ jobs:
       - name: Fetch the Django oracle
         run: apps/server/tools/upstream/oracle.sh fetch
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # Install exactly the toolchain and components rust-toolchain.toml pins.
+      # Installing `stable` first only downloaded a second toolchain.
+      - name: Rust toolchain
+        run: rustup toolchain install
 
-      # Both workspaces in one step: `workspaces` takes newline-separated
-      # `$workspace -> $target` entries. plane-testkit is a separate Cargo
-      # workspace on purpose (see apps/server/Cargo.toml), so it has its own
-      # target directory and lockfile.
-      - name: Cache Rust build output
-        uses: Swatinem/rust-cache@v2
+      # After the toolchain, so the cache key follows the pinned rustc. The
+      # action's key carries no job name, so each job sets its own generation.
+      # Only pushes to main save; a pull request restores and builds on top.
+      # plane-testkit shares apps/server's target directory through its Cargo
+      # configuration, so one workspace path covers both.
+      - uses: jdx/mr-boxington-action@v1
         with:
-          workspaces: |
-            apps/server -> target
-            apps/server/crates/plane-testkit -> target
+          working-directory: apps/server
+          cache-generation: server-rust-v1
 
       - name: Detect server workspace members
         id: server-workspace
@@ -109,12 +114,12 @@ jobs:
       - name: Clippy (server)
         if: steps.server-workspace.outputs.has-members == 'true'
         working-directory: apps/server
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: mbx clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Test (server)
         if: steps.server-workspace.outputs.has-members == 'true'
         working-directory: apps/server
-        run: cargo test --workspace
+        run: mbx test --workspace
 
       # The release profile is what ships: fat LTO, one codegen unit, panic
       # abort. Building it catches profile-only breakage (for example a panic
@@ -127,7 +132,7 @@ jobs:
           hashFiles('apps/server/bins/plane-api/Cargo.toml') != '' &&
           hashFiles('apps/server/bins/plane-api/src/main.rs') != ''
         working-directory: apps/server
-        run: cargo build --release -p plane-api
+        run: mbx build --release -p plane-api
 
       # plane-testkit has its own manifest; --manifest-path keeps cargo from
       # walking up into the server workspace, which excludes it.
@@ -137,11 +142,11 @@ jobs:
 
       - name: Clippy (plane-testkit)
         working-directory: apps/server
-        run: cargo clippy --workspace --all-targets --manifest-path crates/plane-testkit/Cargo.toml -- -D warnings
+        run: mbx clippy --workspace --all-targets --manifest-path crates/plane-testkit/Cargo.toml -- -D warnings
 
       - name: Test (plane-testkit)
         working-directory: apps/server
-        run: cargo test --workspace --manifest-path crates/plane-testkit/Cargo.toml
+        run: mbx test --workspace --manifest-path crates/plane-testkit/Cargo.toml
 
   schema:
     name: Django schema and Rust DB tests
@@ -224,21 +229,20 @@ jobs:
       - name: Fetch the Django oracle
         run: apps/server/tools/upstream/oracle.sh fetch
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain
+        run: rustup toolchain install
 
-      - name: Cache Rust build output
-        uses: Swatinem/rust-cache@v2
+      - uses: jdx/mr-boxington-action@v1
         with:
-          workspaces: apps/server -> target
-          key: schema
+          working-directory: apps/server
+          cache-generation: server-schema-v1
 
       # Deployments create the schema with the migrator, not with Django; the
       # schema checks below then run against exactly the structure that ships.
       - name: Create the CI database with plane-migrator
         working-directory: apps/server
         run: |
-          cargo build -p plane-migrator
+          mbx build -p plane-migrator
           ./target/debug/plane-migrator
 
       # `plane-migrator` owns the schema from the checked-in `pg_dump` of the
@@ -277,7 +281,7 @@ jobs:
               continue
             fi
             echo "::group::schema_check $crate_dir"
-            cargo test --manifest-path "$crate_dir/Cargo.toml" --test schema_check
+            mbx test --manifest-path "$crate_dir/Cargo.toml" --test schema_check
             echo "::endgroup::"
           done
 
@@ -389,7 +393,7 @@ jobs:
         working-directory: apps/server
         env:
           PLANE_RS_TEST_DATABASE_URL: postgresql://plane:plane@127.0.0.1:5432/t_perms_fixture
-        run: cargo test -p plane-permissions
+        run: mbx test -p plane-permissions
 
       # Runs the real DRF throttle classes through Django against the Valkey
       # service, then the same steps through plane-throttle, and compares the
@@ -402,7 +406,7 @@ jobs:
         working-directory: apps/server
         env:
           PLANE_RS_TEST_REDIS_URL: redis://localhost:6379/9
-        run: cargo test -p plane-throttle
+        run: mbx test -p plane-throttle
 
       # Live storage tests. Not a `services:` entry: the silo image's CMD is
       # the bare `silo` binary, which prints usage, so a running server needs
@@ -450,7 +454,7 @@ jobs:
         working-directory: apps/server
         env:
           PLANE_RS_TEST_S3_URL: http://127.0.0.1:9000
-        run: cargo test -p plane-storage -- --test-threads=1
+        run: mbx test -p plane-storage -- --test-threads=1
 
       - name: Stop MinIO
         if: always()

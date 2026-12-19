@@ -10,14 +10,14 @@
 
 //! `settings.ATTACHMENT_MIME_TYPES` (`plane/settings/common.py:505-593`).
 //!
-//! Django's list has 73 entries (71 unique; `text/markdown`
+//! Django's list has 68 entries (66 unique; `text/markdown`
 //! appears twice), and the upload views test membership, not order.
 
 /// Every MIME type the app attachment upload route accepts.
 ///
 /// `plane/app/views/issue/attachment.py:133`:
 /// `if not type or type not in settings.ATTACHMENT_MIME_TYPES`.
-pub const ATTACHMENT_MIME_TYPES: [&str; 71] = [
+pub const ATTACHMENT_MIME_TYPES: [&str; 66] = [
     "application/gzip",
     "application/json",
     "application/msword",
@@ -50,7 +50,6 @@ pub const ATTACHMENT_MIME_TYPES: [&str; 71] = [
     "application/x-tar",
     "application/x-zip",
     "application/x-zip-compressed",
-    "application/xml",
     "application/zip",
     "audio/aac",
     "audio/flac",
@@ -68,7 +67,6 @@ pub const ATTACHMENT_MIME_TYPES: [&str; 71] = [
     "image/gif",
     "image/jpeg",
     "image/png",
-    "image/svg+xml",
     "image/tiff",
     "image/webp",
     "image/x-portable-bitmap",
@@ -76,12 +74,9 @@ pub const ATTACHMENT_MIME_TYPES: [&str; 71] = [
     "image/x-portable-pixmap",
     "model/gltf+json",
     "model/gltf-binary",
-    "text/css",
     "text/csv",
-    "text/javascript",
     "text/markdown",
     "text/plain",
-    "text/xml",
     "video/mp4",
     "video/mpeg",
     "video/ogg",

@@ -36,9 +36,9 @@
 //! * `f"{user.first_name or user.display_name or user.email}"`: an empty name
 //!   falls through, and a `None` e-mail renders `"None"`.
 //! * `str(user.email)` in the template context: `None` → `"None"`.
-//! * 45's `workspace_member_invite.message = text_content; save()` is a bare
-//!   `save()`: every column is written, `updated_at` moves and the audit users
-//!   are nulled (`plane/db/models/base.py:23-50`).
+//! * 45 no longer stores the rendered invitation e-mail on
+//!   `WorkspaceMemberInvite.message` (`workspace_invitation_task.py:59-61`):
+//!   the token-bearing message is only sent to the invitee.
 
 use std::sync::Arc;
 
@@ -509,19 +509,8 @@ async fn workspace_invitation(
     )
     .map_err(|error| error.to_string())?;
     let text = plane_mail::generate_plain_text_from_html(&html);
-    // `workspace_member_invite.message = text_content; workspace_member_invite.save()`:
-    // a bare save writes every column, moves `updated_at` and nulls the audit
-    // users (`plane/db/models/base.py:23-50`).
-    client
-        .execute(
-            "UPDATE workspace_member_invites \
-             SET message = $2, updated_at = now(), created_by_id = NULL, \
-                 updated_by_id = NULL \
-             WHERE id = $1",
-            &[&invite.id, &text],
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    // The invitation token is no longer persisted on the invite row
+    // (`workspace_invitation_task.py:59-61`); it is only sent in the e-mail.
     let message = Message::with_html(
         format!(
             "{display} has invited you to join them in {} on Plane",

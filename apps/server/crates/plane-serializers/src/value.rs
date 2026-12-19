@@ -121,7 +121,7 @@ impl<'a> DrfValue<'a> {
                 w.write_byte(b'}');
                 Ok(())
             }
-            Self::Nested(serializer) => serializer.drf_write(w, &RenderCtx::full(ctx.tz())),
+            Self::Nested(serializer) => serializer.drf_write(w, &ctx.nested()),
         }
     }
 }

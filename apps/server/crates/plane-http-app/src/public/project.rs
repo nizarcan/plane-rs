@@ -13,19 +13,22 @@
 //! | 240 | `IssueCommentPublicViewSet.retrieve` | same queryset | one comment or DRF's 404 |
 //! | 241 | `IssueReactionPublicViewSet.list` | `:402-420` | **always `[]`** |
 //! | 243 | `CommentReactionPublicViewSet.list` | `:498-517` | the comment's reactions |
-//! | 245 | `IssueVotePublicViewSet.list` | `:607-622` | **always `[]`** |
+//! | 245 | `IssueVotePublicViewSet.list` | `:613-632` | the issue's votes with `actor_details` |
 //!
-//! ## The two always-empty lists (241 and 245)
+//! ## The always-empty reaction list (241)
 //!
-//! Both `get_queryset`s read URL kwargs their routes do not supply:
 //! `IssueReactionPublicViewSet` filters `DeployBoard.objects.get(
 //! workspace__slug=self.kwargs["slug"], project_id=self.kwargs["project_id"])`
 //! (`:404-407`) while the URL binds `anchor` and `issue_id`
-//! (`space/urls/issue.py:33-43`), and `IssueVotePublicViewSet` reads
-//! `workspace__slug=self.kwargs["anchor"]` (`:609-611`) — the anchor is not a
-//! workspace slug. Both miss, both catch `DeployBoard.DoesNotExist` and return
-//! `.none()`, so an authenticated caller always gets `[]`. Ported as-is
-//! (`PUBLIC_INSTANCES.md` §5); only the POST/DELETE halves are meaningful.
+//! (`space/urls/issue.py:33-43`). The lookup misses, catches
+//! `DeployBoard.DoesNotExist` and returns `.none()`, so an authenticated caller
+//! always gets `[]`. Ported as-is (`PUBLIC_INSTANCES.md` §5).
+//!
+//! `IssueVotePublicViewSet.list` now resolves the board by `anchor`
+//! (`entity_name="project"`), requires `is_votes_enabled` and an issue in
+//! `_issue_in_board_scope`, and renders `IssueVoteListPublicSerializer`
+//! (`actor_details = UserLiteSerializer(source="actor")`). A missing board,
+//! disabled votes or hidden issue renders `[]`.
 //!
 //! ## Permissions
 //!
@@ -53,6 +56,7 @@
 use std::collections::HashMap;
 
 use plane_core::{ApiError, Object};
+use plane_db::models::issue::IssueVote;
 use plane_drf::error::ViewError;
 use plane_drf::registry::{Registry, RegistryError};
 use plane_drf::view::{BoxFuture, ViewCtx, ViewResponse};
@@ -63,7 +67,9 @@ use super::board;
 use super::queries;
 use super::{ok, plain_context};
 use crate::common::client;
-use crate::issues::sub_resources::sub_common::{CommentEntry, CommentReactionRow, CommentRow};
+use crate::issues::sub_resources::sub_common::{
+    CommentEntry, CommentReactionRow, CommentRow, UserLiteRow,
+};
 use crate::public::queries as public_queries;
 
 /// Register the five reads.
@@ -80,12 +86,12 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
         .action("list", comment_reaction_list)?;
     registry
         .viewset("plane.space.views.issue.IssueVotePublicViewSet")?
-        .action("list", empty_list)?;
+        .action("list", issue_vote_list)?;
     Ok(())
 }
 
-/// `IssueReactionPublicViewSet.list` / `IssueVotePublicViewSet.list`: the
-/// queryset is always `.none()` (see the module docs).
+/// `IssueReactionPublicViewSet.list`: the queryset is always `.none()` (its
+/// board lookup reads kwargs the route does not supply, see the module docs).
 fn empty_list<'a>(_ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
     Box::pin(async move { Ok(ok(Json::Array(Vec::new()).to_drf())) })
 }
@@ -272,6 +278,82 @@ async fn reactions_by_comment(
         }
     }
     Ok((decoded, grouped))
+}
+
+// ---------------------------------------------------------------------------
+// Issue votes (route 245)
+// ---------------------------------------------------------------------------
+
+/// `IssueVotePublicViewSet.list` (`plane/space/views/issue.py:607-632`):
+/// `get_serializer_class` returns `IssueVoteListPublicSerializer` for `list`,
+/// whose `actor_details` is `UserLiteSerializer(source="actor")`.
+///
+/// The queryset is the board project's votes for an issue the board shows,
+/// only when votes are enabled; a missing board (`.get` caught as
+/// `DoesNotExist`), disabled votes or an out-of-scope issue all render `[]`.
+fn issue_vote_list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewError>> {
+    Box::pin(async move {
+        let anchor = ctx.kwarg("anchor").ok_or(ViewError::Key)?;
+        let issue_id: Uuid = ctx
+            .kwarg("issue_id")
+            .ok_or(ViewError::Key)?
+            .parse()
+            .map_err(|_| ViewError::Validation)?;
+        let client = client(ctx)?;
+        let Some(board) = board::published_board(client, anchor).await? else {
+            return Ok(ok(Json::Array(Vec::new()).to_drf()));
+        };
+        if !board.is_votes_enabled || !board::issue_in_board_scope(client, issue_id, &board).await?
+        {
+            return Ok(ok(Json::Array(Vec::new()).to_drf()));
+        }
+        let statement = queries::PUBLIC_VOTES_FOR_BOARD.prepare(client).await?;
+        let rows = client
+            .query(
+                &statement,
+                &[&board.workspace_id, &board.project_id, &issue_id],
+            )
+            .await?;
+        let mut votes: Vec<(IssueVote, Option<UserLiteRow>)> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let vote = IssueVote::from_row(row, 0)?;
+            let actor = UserLiteRow::from_row(row, IssueVote::COLUMN_COUNT)?;
+            votes.push((vote, actor));
+        }
+        let prepared = plain_context(ctx);
+        let mut body = Vec::new();
+        body.push(b'[');
+        for (position, (vote, actor)) in votes.iter().enumerate() {
+            if position > 0 {
+                body.push(b',');
+            }
+            let actor_serializer = actor.as_ref().map(|actor| {
+                plane_serializers::generated::space_user::UserLiteSerializer {
+                    id: actor.id,
+                    first_name: &actor.first_name,
+                    last_name: &actor.last_name,
+                    avatar: &actor.avatar,
+                    avatar_url: actor.avatar_url.as_deref(),
+                    is_bot: actor.is_bot,
+                    display_name: &actor.display_name,
+                }
+            });
+            let serializer =
+                plane_serializers::generated::space_issue::IssueVoteListPublicSerializer {
+                    issue: vote.issue_id,
+                    vote: i64::from(vote.vote),
+                    workspace: vote.workspace_id,
+                    project: vote.project_id,
+                    actor: vote.actor_id,
+                    actor_details: actor_serializer.as_ref(),
+                };
+            let bytes =
+                plane_serializers::render(&serializer, &prepared).map_err(ViewError::from)?;
+            body.extend_from_slice(&bytes);
+        }
+        body.push(b']');
+        Ok(ok(body))
+    })
 }
 
 // ---------------------------------------------------------------------------

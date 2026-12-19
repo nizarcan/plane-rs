@@ -82,7 +82,9 @@ fn list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewErro
             // `filter_backends = (ComplexFilterBackend,)` (`archive.py:48`).
             filter_backends: FilterBackends::ComplexOnly,
             scope: Some(
-                IssueScopeFilter::new(predicate).with_join(Relation::IssueTypes, JoinKind::Left),
+                IssueScopeFilter::new(predicate)
+                    .with_join(Relation::IssueTypes, JoinKind::Left)
+                    .with_archived_count(true),
             ),
             // `IssueViewSet.apply_annotations`' `Subquery … GROUP BY` counts.
             projection: Projection::Grouped,
