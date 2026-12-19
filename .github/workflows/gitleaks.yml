@@ -35,11 +35,24 @@ jobs:
         run: |
           PIN=$(sed -nE 's/^commit = "([0-9a-f]{40})"$/\1/p' UPSTREAM.toml)
           test -n "$PIN" || { echo "no upstream commit in UPSTREAM.toml"; exit 1; }
-          git cat-file -e "${PIN}^{commit}" || { echo "pin ${PIN} is not in this history"; exit 1; }
-          echo "scanning ${PIN}..HEAD"
+          if git cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+            BASE="$PIN"
+          else
+            # A pin move can point at an upstream commit that is not an
+            # ancestor of this fork's history. Scan fork history since the
+            # latest release tag (or everything if there is no tag yet).
+            BASE=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+            if [ -z "$BASE" ]; then
+              BASE=$(git rev-list --max-parents=0 HEAD | tail -1)
+              echo "upstream pin ${PIN} is not in this history; scanning ${BASE}..HEAD"
+            else
+              echo "upstream pin ${PIN} is not in this history; scanning since release ${BASE}"
+            fi
+          fi
+          echo "scanning ${BASE}..HEAD"
           docker run --rm \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w "$GITHUB_WORKSPACE" \
             zricethezav/gitleaks:latest \
             git --config .gitleaks.toml --no-banner --redact --verbose \
-            --log-opts="${PIN}..HEAD" "$GITHUB_WORKSPACE"
+            --log-opts="${BASE}..HEAD" "$GITHUB_WORKSPACE"

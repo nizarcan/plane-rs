@@ -1084,7 +1084,7 @@ catalog_query! {
      AND module_issues.deleted_at IS NULL AND module_issues.module_id = $1 \
      AND issues.project_id = $2 AND workspaces.slug = $3 \
      ORDER BY issues.created_at DESC",
-    [("value", PgType::Float8)]
+    [("value", PgType::Varchar)]
 }
 
 catalog_query! {
@@ -1106,7 +1106,7 @@ catalog_query! {
      AND module_issues.deleted_at IS NULL AND module_issues.module_id = $1 \
      AND issues.project_id = $2 AND workspaces.slug = $3 \
      ORDER BY date ASC",
-    [("date", PgType::Date), ("value", PgType::Float8)]
+    [("date", PgType::Date), ("value", PgType::Varchar)]
 }
 
 catalog_query! {
