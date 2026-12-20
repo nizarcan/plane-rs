@@ -54,6 +54,9 @@ package.json, so the chart pins it to the release tag. */}}
 {{- with .Values.config.liveBaseUrl -}}
 {{- $_ := set $data "LIVE_BASE_URL" . -}}
 {{- end -}}
+{{- with .Values.config.assetUrlBase -}}
+{{- $_ := set $data "PLANE_RS_ASSET_URL_BASE" . -}}
+{{- end -}}
 {{/* `config.extra` wins over every computed key, including with `0`, `""` or
 `false`: assign with `set` rather than `merge`, whose mergo backend skips
 zero-valued source fields. */}}

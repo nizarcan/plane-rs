@@ -154,7 +154,12 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             })
             .await
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
-        let body = support::presign_upload_body(&asset, Some(&workspace.slug), &post)?;
+        let body = support::presign_upload_body(
+            &asset,
+            Some(&workspace.slug),
+            &post,
+            ctx.settings.rust.asset_url_base.as_deref(),
+        )?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }

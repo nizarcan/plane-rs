@@ -985,6 +985,20 @@ fn rust_knobs() {
     assert_eq!(defaults.rust.worker_threads, None);
     assert_eq!(defaults.rust.db_pool_size, 16);
     assert_eq!(defaults.rust.log_format, LogFormat::Json);
+    assert_eq!(defaults.rust.asset_url_base, None);
+    assert_eq!(
+        load(base().set("PLANE_RS_ASSET_URL_BASE", "https://assets.example.test/"))
+            .rust
+            .asset_url_base
+            .as_deref(),
+        Some("https://assets.example.test")
+    );
+    assert_eq!(
+        load(base().set("PLANE_RS_ASSET_URL_BASE", "  "))
+            .rust
+            .asset_url_base,
+        None
+    );
 
     let port = load(base().set("PORT", "9000"));
     assert_eq!(port.rust.bind, "0.0.0.0:9000".parse().unwrap());

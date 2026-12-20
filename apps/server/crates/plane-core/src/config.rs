@@ -675,6 +675,9 @@ pub struct RustSettings {
     pub db_pool_size: usize,
     /// `PLANE_RS_LOG_FORMAT`.
     pub log_format: LogFormat,
+    /// `PLANE_RS_ASSET_URL_BASE`: public URL prefix added to relative file-asset
+    /// URLs in upload responses. `None` keeps the upstream relative paths.
+    pub asset_url_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1189,11 +1192,16 @@ impl Settings {
             },
         };
         let log_format = LogFormat::parse_str(&env.get_str("PLANE_RS_LOG_FORMAT", "json"))?;
+        let asset_url_base = env
+            .raw("PLANE_RS_ASSET_URL_BASE")
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty());
         let rust = RustSettings {
             bind,
             worker_threads,
             db_pool_size,
             log_format,
+            asset_url_base,
         };
 
         Ok(Settings {

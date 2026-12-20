@@ -167,7 +167,12 @@ pub fn user_post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             .await
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
         // USER_AVATAR/USER_COVER render the static URL (`asset.py:85-91`).
-        let body = support::presign_upload_body(&asset, None, &post)?;
+        let body = support::presign_upload_body(
+            &asset,
+            None,
+            &post,
+            ctx.settings.rust.asset_url_base.as_deref(),
+        )?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -560,7 +565,12 @@ pub fn generic_post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             })
             .await
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
-        let body = support::presign_upload_body(&asset, Some(&workspace.slug), &post)?;
+        let body = support::presign_upload_body(
+            &asset,
+            Some(&workspace.slug),
+            &post,
+            ctx.settings.rust.asset_url_base.as_deref(),
+        )?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }

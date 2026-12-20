@@ -747,6 +747,7 @@ pub fn presign_upload_body(
     asset: &FileAsset,
     workspace_slug: Option<&str>,
     post: &PresignedPost,
+    asset_url_base: Option<&str>,
 ) -> Result<Vec<u8>, ViewError> {
     let asset_url = file_asset_url(
         asset.id,
@@ -754,7 +755,13 @@ pub fn presign_upload_body(
         workspace_slug,
         asset.project_id,
         asset.issue_id,
-    )?;
+    )?
+    .map(|url| match asset_url_base {
+        Some(base) if url.starts_with('/') => {
+            format!("{}{}", base.trim_end_matches('/'), url)
+        }
+        _ => url,
+    });
     let mut body = PyDict::new();
     body.insert(PyStr::from("upload_data"), upload_data(post));
     body.insert(
@@ -1505,7 +1512,7 @@ mod tests {
     fn the_presign_body_has_the_three_keys_in_python_order() {
         let mut asset = asset(Some("WORKSPACE_LOGO"));
         asset.id = Uuid::parse_str("e704fbad-88e7-4a04-ad34-ee44588b924e").unwrap();
-        let body = presign_upload_body(&asset, Some("fix-workspace"), &presigned_post())
+        let body = presign_upload_body(&asset, Some("fix-workspace"), &presigned_post(), None)
             .expect("a static asset needs no workspace slug");
         assert_eq!(
             String::from_utf8(body).expect("utf-8"),
@@ -1531,7 +1538,7 @@ mod tests {
         asset.id = Uuid::parse_str("80bc6632-0e4a-4d3e-9c8f-ec0b9bf351e9").unwrap();
         asset.project_id = Some(Uuid::parse_str("b0063033-54f9-49d8-b5f3-6b7a1551c6a6").unwrap());
         asset.issue_id = Some(Uuid::parse_str("d432015f-5a0f-4904-a2eb-d8bfea948a29").unwrap());
-        let body = presign_upload_body(&asset, Some("fix-workspace"), &presigned_post())
+        let body = presign_upload_body(&asset, Some("fix-workspace"), &presigned_post(), None)
             .expect("the slug is supplied");
         let body = String::from_utf8(body).expect("utf-8");
         assert!(
@@ -1543,7 +1550,27 @@ mod tests {
             )),
             "{body}"
         );
-        assert!(presign_upload_body(&asset, None, &presigned_post()).is_err());
+        assert!(presign_upload_body(&asset, None, &presigned_post(), None).is_err());
+    }
+
+    #[test]
+    fn an_asset_url_base_prefixes_relative_urls() {
+        let mut asset = asset(Some("USER_COVER"));
+        asset.id = Uuid::parse_str("e704fbad-88e7-4a04-ad34-ee44588b924e").unwrap();
+        let body = presign_upload_body(
+            &asset,
+            None,
+            &presigned_post(),
+            Some("https://assets.example.test/"),
+        )
+        .expect("static asset");
+        let body = String::from_utf8(body).expect("utf-8");
+        assert!(
+            body.ends_with(
+                r#""asset_url":"https://assets.example.test/api/assets/v2/static/e704fbad-88e7-4a04-ad34-ee44588b924e/"}"#
+            ),
+            "{body}"
+        );
     }
 
     /// The issue-attachment response reuses [`upload_data`] for its fourth-key

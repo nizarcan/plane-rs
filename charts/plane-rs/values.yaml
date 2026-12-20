@@ -386,6 +386,10 @@ config:
   jobPollMs: "1000"
   beatPollMs: "1000"
 
+  # -- Public URL prefix for relative upload-response `asset_url` values
+  # (for example `https://plane.example.com`). Empty keeps relative paths.
+  assetUrlBase: ""
+
   # -- Arbitrary extra ConfigMap entries (stringified). Wins over every
   # computed key above, e.g. `{ USE_MINIO: "1" }` for an external MinIO.
   extra: {}

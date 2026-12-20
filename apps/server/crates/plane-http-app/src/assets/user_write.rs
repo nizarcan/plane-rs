@@ -165,7 +165,12 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             .map_err(|error| ViewError::Unknown(error.to_string()))?;
         // `asset.asset_url` for USER_AVATAR/USER_COVER is the static route
         // (`plane/db/models/asset.py:85-91`), so no workspace slug is needed.
-        let body = support::presign_upload_body(&asset, None, &post)?;
+        let body = support::presign_upload_body(
+            &asset,
+            None,
+            &post,
+            ctx.settings.rust.asset_url_base.as_deref(),
+        )?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
