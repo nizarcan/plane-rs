@@ -129,6 +129,46 @@ pub struct ManagerEntry {
     pub class: String,
 }
 
+/// One concrete field, as recorded from `_meta.concrete_fields`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Field {
+    pub name: String,
+    pub column: String,
+    pub null: bool,
+    pub primary_key: bool,
+    pub kind: String,
+}
+
+/// The PostgreSQL type a model's primary key must be bound as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PrimaryKeyType {
+    /// `UUIDField` (`uuid`).
+    Uuid,
+    /// `AutoField`/`BigAutoField` and the integer fields (`int8` here; Plane's
+    /// only integer primary key, `project_identifiers.id`, is a `BigAutoField`).
+    Integer,
+}
+
+impl PrimaryKeyType {
+    /// Map Django's `field.get_internal_type()` for a primary-key field.
+    #[must_use]
+    pub fn from_field_kind(kind: &str) -> Option<Self> {
+        match kind {
+            "UUIDField" => Some(Self::Uuid),
+            "AutoField"
+            | "BigAutoField"
+            | "SmallAutoField"
+            | "IntegerField"
+            | "BigIntegerField"
+            | "SmallIntegerField"
+            | "PositiveIntegerField"
+            | "PositiveBigIntegerField"
+            | "PositiveSmallIntegerField" => Some(Self::Integer),
+            _ => None,
+        }
+    }
+}
+
 /// One model.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Model {
@@ -137,12 +177,32 @@ pub struct Model {
     pub has_deleted_at: bool,
     pub default_manager: String,
     pub managers: Vec<ManagerEntry>,
+    pub fields: Vec<Field>,
     pub children: Vec<Child>,
     #[serde(default)]
     pub parents: Vec<Parent>,
 }
 
 impl Model {
+    /// The concrete field marked `primary_key`.
+    #[must_use]
+    pub fn primary_key(&self) -> Option<&Field> {
+        self.fields.iter().find(|field| field.primary_key)
+    }
+
+    /// The primary-key column (`field.attname`).
+    #[must_use]
+    pub fn pk_column(&self) -> Option<&str> {
+        self.primary_key().map(|field| field.column.as_str())
+    }
+
+    /// The PostgreSQL binding type for the model's primary key.
+    #[must_use]
+    pub fn pk_type(&self) -> Option<PrimaryKeyType> {
+        self.primary_key()
+            .and_then(|field| PrimaryKeyType::from_field_kind(&field.kind))
+    }
+
     /// The manager class of the named manager (`getattr(model, name)`).
     #[must_use]
     pub fn manager(&self, name: &str) -> Manager {
@@ -280,6 +340,40 @@ mod tests {
                     child.model
                 );
             }
+        }
+    }
+
+    #[test]
+    fn primary_key_types_come_from_the_recorded_fields() {
+        let graph = models();
+        let identifier = graph
+            .model("db.projectidentifier")
+            .expect("db.projectidentifier");
+        assert_eq!(identifier.primary_key().expect("pk").kind, "BigAutoField");
+        assert_eq!(identifier.pk_column(), Some("id"));
+        assert_eq!(identifier.pk_type(), Some(PrimaryKeyType::Integer));
+
+        let project = graph.model("db.project").expect("db.project");
+        assert_eq!(project.primary_key().expect("pk").kind, "UUIDField");
+        assert_eq!(project.pk_column(), Some("id"));
+        assert_eq!(project.pk_type(), Some(PrimaryKeyType::Uuid));
+
+        for model in graph.registry_models() {
+            assert!(
+                model.primary_key().is_some(),
+                "{} has no recorded primary_key field",
+                model.label
+            );
+        }
+        for model in graph.registry_models().filter(|model| model.has_deleted_at) {
+            assert!(
+                matches!(
+                    model.pk_type(),
+                    Some(PrimaryKeyType::Uuid | PrimaryKeyType::Integer)
+                ),
+                "{} has a deleted_at but no supported primary key type",
+                model.label
+            );
         }
     }
 }

@@ -63,10 +63,11 @@ use chrono::{DateTime, Duration, Utc};
 use deadpool_postgres::Client;
 use plane_db::JsonText;
 use plane_jobs::worker::{HandlerError, JobContext, TaskRegistry};
+use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::TaskContext;
-use crate::model_graph::{self, Model};
+use crate::model_graph::{self, Model, PrimaryKeyType};
 
 pub const SOFT_DELETE_RELATED_OBJECTS: &str =
     "plane.bgtasks.deletion_task.soft_delete_related_objects";
@@ -129,32 +130,267 @@ async fn handle_soft(_context: Arc<TaskContext>, job: JobContext) -> Result<(), 
                     .map(str::to_owned)
             })
     };
-    let (Some(app_label), Some(model_name), Some(instance_pk)) = (
-        text_arg(0, "app_label"),
-        text_arg(1, "model_name"),
-        text_arg(2, "instance_pk").and_then(|text| Uuid::parse_str(&text).ok()),
-    ) else {
+    let (Some(app_label), Some(model_name)) = (text_arg(0, "app_label"), text_arg(1, "model_name"))
+    else {
         return Err(HandlerError::fatal(
             "soft_delete_related_objects needs (app_label, model_name, instance_pk)",
         ));
     };
     let label = format!("{}.{}", app_label.to_lowercase(), model_name.to_lowercase());
-    if model_graph::models().model(&label).is_none() {
+    let Some(model) = model_graph::models().model(&label) else {
         // `apps.get_model` raises `LookupError` before the `try` loop.
         return Err(HandlerError::fatal(format!(
             "LookupError: no installed app with label {app_label} and model {model_name}"
         )));
-    }
+    };
+    let (_, pk_type) = pk_meta(model).map_err(|error| HandlerError::fatal(error.to_string()))?;
+    let pk_arg = args
+        .and_then(|args| args.get(2))
+        .or_else(|| kwargs.and_then(|kwargs| kwargs.get("instance_pk")));
+    let Some(instance_pk) = pk_arg.and_then(|value| parse_pk(pk_type, value)) else {
+        return Err(HandlerError::fatal(
+            "soft_delete_related_objects needs (app_label, model_name, instance_pk)",
+        ));
+    };
     cascade(&job.client, &label, instance_pk)
         .await
         .map_err(|error| HandlerError::fatal(format!("{error:?}")))
+}
+
+/// The typed primary key of a deletion target, derived from the model graph.
+///
+/// Python's ORM casts the task's `instance_pk` according to the model's PK
+/// field; binding a bigint primary key as a UUID panics while decoding the
+/// row (and a UUID bind cannot compare against a bigint column).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum PkValue {
+    Uuid(Uuid),
+    Integer(i64),
+}
+
+impl PkValue {
+    /// The exact PostgreSQL type to bind for this value.
+    fn bind(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Self::Uuid(id) => id,
+            Self::Integer(id) => id,
+        }
+    }
+
+    fn kind(self) -> PrimaryKeyType {
+        match self {
+            Self::Uuid(_) => PrimaryKeyType::Uuid,
+            Self::Integer(_) => PrimaryKeyType::Integer,
+        }
+    }
+}
+
+/// A homogeneous list of primary keys ready for `= ANY($1)`.
+///
+/// Keeping the two concrete `Vec` types instead of `Vec<PkValue>` makes the
+/// array bind `uuid[]` or `bigint[]` according to the model's PK metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PkArray {
+    Uuid(Vec<Uuid>),
+    Integer(Vec<i64>),
+}
+
+impl PkArray {
+    fn from_values(kind: PrimaryKeyType, values: &[PkValue]) -> Result<Self, DbError> {
+        match kind {
+            PrimaryKeyType::Uuid => {
+                let mut ids = Vec::with_capacity(values.len());
+                for value in values {
+                    match value {
+                        PkValue::Uuid(id) => ids.push(*id),
+                        other => {
+                            return Err(DbError::PrimaryKeyMismatch {
+                                expected: kind,
+                                found: other.kind(),
+                            });
+                        }
+                    }
+                }
+                Ok(Self::Uuid(ids))
+            }
+            PrimaryKeyType::Integer => {
+                let mut ids = Vec::with_capacity(values.len());
+                for value in values {
+                    match value {
+                        PkValue::Integer(id) => ids.push(*id),
+                        other => {
+                            return Err(DbError::PrimaryKeyMismatch {
+                                expected: kind,
+                                found: other.kind(),
+                            });
+                        }
+                    }
+                }
+                Ok(Self::Integer(ids))
+            }
+        }
+    }
+
+    fn bind(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Self::Uuid(ids) => ids,
+            Self::Integer(ids) => ids,
+        }
+    }
+
+    fn chunks(&self, size: usize) -> PkChunks<'_> {
+        PkChunks {
+            array: self,
+            start: 0,
+            size: size.max(1),
+        }
+    }
+}
+
+struct PkChunks<'a> {
+    array: &'a PkArray,
+    start: usize,
+    size: usize,
+}
+
+impl<'a> Iterator for PkChunks<'a> {
+    type Item = PkBatch<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let total = match self.array {
+            PkArray::Uuid(ids) => ids.len(),
+            PkArray::Integer(ids) => ids.len(),
+        };
+        if self.start >= total {
+            return None;
+        }
+        let end = (self.start + self.size).min(total);
+        let batch = match self.array {
+            PkArray::Uuid(ids) => PkBatch::Uuid(&ids[self.start..end]),
+            PkArray::Integer(ids) => PkBatch::Integer(&ids[self.start..end]),
+        };
+        self.start = end;
+        Some(batch)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PkBatch<'a> {
+    Uuid(&'a [Uuid]),
+    Integer(&'a [i64]),
+}
+
+impl PkBatch<'_> {
+    fn bind(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Self::Uuid(ids) => ids,
+            Self::Integer(ids) => ids,
+        }
+    }
+}
+
+/// The model's primary-key column and typed binding kind.
+fn pk_meta(model: &Model) -> Result<(&str, PrimaryKeyType), DbError> {
+    let field = model
+        .primary_key()
+        .ok_or_else(|| DbError::UnsupportedPrimaryKey {
+            model: model.label.clone(),
+            kind: "<missing>".to_string(),
+        })?;
+    let kind = PrimaryKeyType::from_field_kind(&field.kind).ok_or_else(|| {
+        DbError::UnsupportedPrimaryKey {
+            model: model.label.clone(),
+            kind: field.kind.clone(),
+        }
+    })?;
+    Ok((field.column.as_str(), kind))
+}
+
+/// Decode a selected primary-key column according to the model's PK type.
+fn decode_pk(
+    row: &tokio_postgres::Row,
+    kind: PrimaryKeyType,
+    index: usize,
+) -> Result<PkValue, DbError> {
+    Ok(match kind {
+        PrimaryKeyType::Uuid => PkValue::Uuid(row.try_get::<_, Uuid>(index)?),
+        PrimaryKeyType::Integer => PkValue::Integer(row.try_get::<_, i64>(index)?),
+    })
+}
+
+/// Decode the task's `instance_pk` argument for the target model's PK type.
+fn parse_pk(kind: PrimaryKeyType, value: &serde_json::Value) -> Option<PkValue> {
+    match kind {
+        PrimaryKeyType::Uuid => value
+            .as_str()
+            .and_then(|text| Uuid::parse_str(text).ok())
+            .map(PkValue::Uuid),
+        PrimaryKeyType::Integer => match value {
+            serde_json::Value::Number(number) => number.as_i64().map(PkValue::Integer),
+            serde_json::Value::String(text) => {
+                text.trim().parse::<i64>().ok().map(PkValue::Integer)
+            }
+            _ => None,
+        },
+    }
+}
+
+fn cascade_relation_query(
+    child: &model_graph::Child,
+    child_model: &Model,
+) -> Result<(String, PrimaryKeyType), DbError> {
+    let (pk_column, pk_type) = pk_meta(child_model)?;
+    let filter = child_model.objects().predicate();
+    let predicate = if filter.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {filter}")
+    };
+    let columns = if child_model.has_deleted_at {
+        format!("{}, deleted_at", quote_ident(pk_column))
+    } else {
+        format!("{}, NULL::timestamptz", quote_ident(pk_column))
+    };
+    let sql = format!(
+        "SELECT {columns} FROM {} WHERE {} = $1{predicate}",
+        quote_ident(&child_model.table),
+        quote_ident(&child.column)
+    );
+    Ok((sql, pk_type))
+}
+
+fn delete_roots_sql(model: &Model) -> Result<String, DbError> {
+    let (pk_column, _) = pk_meta(model)?;
+    Ok(format!(
+        "SELECT {} FROM {} WHERE deleted_at < $1",
+        quote_ident(pk_column),
+        quote_ident(&model.table)
+    ))
+}
+
+fn collect_children_query(
+    child_model: &Model,
+    column: &str,
+) -> Result<(String, PrimaryKeyType), DbError> {
+    let (pk_column, pk_type) = pk_meta(child_model)?;
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {} = ANY($1)",
+        quote_ident(pk_column),
+        quote_ident(&child_model.table),
+        quote_ident(column)
+    );
+    Ok((sql, pk_type))
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// One call of the task: the instance's relations, then the instance itself.
 /// The recursion is in-process (`:75-80,91-96`).
-fn cascade<'a>(client: &'a Client, label: &'a str, pk: Uuid) -> BoxFuture<'a, Result<(), DbError>> {
+fn cascade<'a>(
+    client: &'a Client,
+    label: &'a str,
+    pk: PkValue,
+) -> BoxFuture<'a, Result<(), DbError>> {
     Box::pin(async move {
         let Some(model) = model_graph::models().model(label) else {
             return Err(DbError::UnknownModel(label.to_string()));
@@ -217,28 +453,12 @@ async fn cascade_relation(
     client: &Client,
     child: &model_graph::Child,
     child_model: &Model,
-    pk: Uuid,
+    pk: PkValue,
 ) -> Result<(), DbError> {
     // `getattr(instance, related_name)(manager="objects").all()`: the child's
     // named `objects` manager, not its default manager.
-    let filter = child_model.objects().predicate();
-    let predicate = if filter.is_empty() {
-        String::new()
-    } else {
-        format!(" AND {filter}")
-    };
-    let columns = if child_model.has_deleted_at {
-        "id, deleted_at"
-    } else {
-        "id, NULL::timestamptz"
-    };
-    let sql = format!(
-        "SELECT {columns} FROM {} WHERE {} = $1{}",
-        quote_ident(&child_model.table),
-        quote_ident(&child.column),
-        predicate
-    );
-    let rows = client.query(&sql, &[&pk]).await?;
+    let (sql, child_pk_type) = cascade_relation_query(child, child_model)?;
+    let rows = client.query(&sql, &[pk.bind()]).await?;
     // A row of a model without `deleted_at` is skipped without recursing
     // (`:70,86`), and a reverse one-to-one yields at most one row.
     if !child_model.has_deleted_at {
@@ -250,11 +470,11 @@ async fn cascade_relation(
         rows
     };
     for row in rows {
-        let deleted_at: Option<DateTime<Utc>> = row.get(1);
+        let deleted_at: Option<DateTime<Utc>> = row.try_get(1)?;
         if deleted_at.is_some() {
             continue;
         }
-        let id: Uuid = row.get(0);
+        let id = decode_pk(&row, child_pk_type, 0)?;
         save_soft_deleted(client, child_model, id).await?;
         cascade(client, &child.model, id).await?;
     }
@@ -266,7 +486,7 @@ async fn set_null(
     client: &Client,
     child: &Model,
     column: &str,
-    pk: Uuid,
+    pk: PkValue,
     filter: &str,
 ) -> Result<(), DbError> {
     let predicate = if filter.is_empty() {
@@ -281,28 +501,34 @@ async fn set_null(
         quote_ident(column),
         predicate
     );
-    client.execute(&sql, &[&pk]).await?;
+    client.execute(&sql, &[pk.bind()]).await?;
     Ok(())
 }
 
 async fn load_deleted_at(
     client: &Client,
     model: &Model,
-    pk: Uuid,
+    pk: PkValue,
 ) -> Result<Option<Option<DateTime<Utc>>>, DbError> {
+    let (pk_column, pk_type) = pk_meta(model)?;
+    debug_assert_eq!(pk.kind(), pk_type);
+    let pk_column = quote_ident(pk_column);
     let sql = if model.has_deleted_at {
         format!(
-            "SELECT deleted_at FROM {} WHERE id = $1",
+            "SELECT deleted_at FROM {} WHERE {pk_column} = $1",
             quote_ident(&model.table)
         )
     } else {
         format!(
-            "SELECT NULL::timestamptz FROM {} WHERE id = $1",
+            "SELECT NULL::timestamptz FROM {} WHERE {pk_column} = $1",
             quote_ident(&model.table)
         )
     };
-    let row = client.query_opt(&sql, &[&pk]).await?;
-    Ok(row.map(|row| row.get(0)))
+    let row = client.query_opt(&sql, &[pk.bind()]).await?;
+    match row {
+        Some(row) => Ok(Some(row.try_get::<_, Option<DateTime<Utc>>>(0)?)),
+        None => Ok(None),
+    }
 }
 
 /// One full `save()` of a row whose `deleted_at` was just set.
@@ -313,16 +539,19 @@ async fn load_deleted_at(
 /// model `save()` hooks that recompute a value from the row. Those run as a
 /// second statement: the row's final state is the same, and none of the hooks
 /// touches `updated_at` or the audit columns.
-async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(), DbError> {
+async fn save_soft_deleted(client: &Client, model: &Model, pk: PkValue) -> Result<(), DbError> {
     let table = quote_ident(&model.table);
+    let (pk_column, pk_type) = pk_meta(model)?;
+    debug_assert_eq!(pk.kind(), pk_type);
+    let pk_column = quote_ident(pk_column);
     let now = Utc::now();
     client
         .execute(
             &format!(
                 "UPDATE {table} SET deleted_at = $1, updated_at = $1, \
-                 created_by_id = NULL, updated_by_id = NULL WHERE id = $2"
+                 created_by_id = NULL, updated_by_id = NULL WHERE {pk_column} = $2"
             ),
-            &[&now, &pk],
+            &[&now, pk.bind()],
         )
         .await?;
 
@@ -330,8 +559,8 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
         "db.project" => {
             let row = client
                 .query_one(
-                    &format!("SELECT identifier FROM {table} WHERE id = $1"),
-                    &[&pk],
+                    &format!("SELECT identifier FROM {table} WHERE {pk_column} = $1"),
+                    &[pk.bind()],
                 )
                 .await?;
             let identifier: String = row.get(0);
@@ -339,14 +568,17 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
             let identifier = identifier.trim().to_uppercase();
             client
                 .execute(
-                    &format!("UPDATE {table} SET identifier = $1 WHERE id = $2"),
-                    &[&identifier, &pk],
+                    &format!("UPDATE {table} SET identifier = $1 WHERE {pk_column} = $2"),
+                    &[&identifier, pk.bind()],
                 )
                 .await?;
         }
         "db.state" => {
             let row = client
-                .query_one(&format!("SELECT name FROM {table} WHERE id = $1"), &[&pk])
+                .query_one(
+                    &format!("SELECT name FROM {table} WHERE {pk_column} = $1"),
+                    &[pk.bind()],
+                )
                 .await?;
             let name: String = row.get(0);
             // `self.slug = slugify(self.name)` runs on every save
@@ -354,8 +586,8 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
             let slug = plane_db::hooks::state::slugify(&name);
             client
                 .execute(
-                    &format!("UPDATE {table} SET slug = $1 WHERE id = $2"),
-                    &[&slug, &pk],
+                    &format!("UPDATE {table} SET slug = $1 WHERE {pk_column} = $2"),
+                    &[&slug, pk.bind()],
                 )
                 .await?;
         }
@@ -367,24 +599,24 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
         | "db.sticky" => {
             let row = client
                 .query_one(
-                    &format!("SELECT description_html FROM {table} WHERE id = $1"),
-                    &[&pk],
+                    &format!("SELECT description_html FROM {table} WHERE {pk_column} = $1"),
+                    &[pk.bind()],
                 )
                 .await?;
             let html: Option<String> = row.get(0);
             let stripped = strip(html.as_deref());
             client
                 .execute(
-                    &format!("UPDATE {table} SET description_stripped = $1 WHERE id = $2"),
-                    &[&stripped, &pk],
+                    &format!("UPDATE {table} SET description_stripped = $1 WHERE {pk_column} = $2"),
+                    &[&stripped, pk.bind()],
                 )
                 .await?;
         }
         "db.issuecomment" => {
             let row = client
                 .query_one(
-                    &format!("SELECT comment_html FROM {table} WHERE id = $1"),
-                    &[&pk],
+                    &format!("SELECT comment_html FROM {table} WHERE {pk_column} = $1"),
+                    &[pk.bind()],
                 )
                 .await?;
             let html: String = row.get(0);
@@ -397,16 +629,16 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
             };
             client
                 .execute(
-                    &format!("UPDATE {table} SET comment_stripped = $1 WHERE id = $2"),
-                    &[&stripped, &pk],
+                    &format!("UPDATE {table} SET comment_stripped = $1 WHERE {pk_column} = $2"),
+                    &[&stripped, pk.bind()],
                 )
                 .await?;
         }
         "db.issueview" => {
             let row = client
                 .query_one(
-                    &format!("SELECT filters FROM {table} WHERE id = $1"),
-                    &[&pk],
+                    &format!("SELECT filters FROM {table} WHERE {pk_column} = $1"),
+                    &[pk.bind()],
                 )
                 .await?;
             let filters: JsonText = row.get(0);
@@ -415,8 +647,8 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
             let query = issue_view_query(&filters)?;
             client
                 .execute(
-                    &format!("UPDATE {table} SET query = $1 WHERE id = $2"),
-                    &[&query, &pk],
+                    &format!("UPDATE {table} SET query = $1 WHERE {pk_column} = $2"),
+                    &[&query, pk.bind()],
                 )
                 .await?;
         }
@@ -426,9 +658,9 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
                     &format!(
                         "SELECT description_html, state_id, \
                                 (SELECT \"group\" FROM states WHERE states.id = draft_issues.state_id) \
-                         FROM {table} WHERE id = $1"
+                         FROM {table} WHERE {pk_column} = $1"
                     ),
-                    &[&pk],
+                    &[pk.bind()],
                 )
                 .await?;
             let html: Option<String> = row.get(0);
@@ -437,8 +669,8 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
             let stripped = strip(html.as_deref());
             client
                 .execute(
-                    &format!("UPDATE {table} SET description_stripped = $1 WHERE id = $2"),
-                    &[&stripped, &pk],
+                    &format!("UPDATE {table} SET description_stripped = $1 WHERE {pk_column} = $2"),
+                    &[&stripped, pk.bind()],
                 )
                 .await?;
             // `DraftIssue.save` (`plane/db/models/draft.py:84-129`): a null
@@ -448,18 +680,20 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
                 None => {
                     let default_state: Option<Uuid> = client
                         .query_opt(
-                            "SELECT id FROM states WHERE project_id = \
-                                     (SELECT project_id FROM draft_issues WHERE id = $1) \
+                            &format!(
+                                "SELECT id FROM states WHERE project_id = \
+                                     (SELECT project_id FROM draft_issues WHERE {pk_column} = $1) \
                                AND NOT is_triage AND deleted_at IS NULL \
-                             ORDER BY \"default\" DESC, sequence ASC LIMIT 1",
-                            &[&pk],
+                             ORDER BY \"default\" DESC, sequence ASC LIMIT 1"
+                            ),
+                            &[pk.bind()],
                         )
                         .await?
                         .map(|row| row.get(0));
                     client
                         .execute(
-                            &format!("UPDATE {table} SET state_id = $1 WHERE id = $2"),
-                            &[&default_state, &pk],
+                            &format!("UPDATE {table} SET state_id = $1 WHERE {pk_column} = $2"),
+                            &[&default_state, pk.bind()],
                         )
                         .await?;
                 }
@@ -467,15 +701,19 @@ async fn save_soft_deleted(client: &Client, model: &Model, pk: Uuid) -> Result<(
                     if state_group.as_deref() == Some("completed") {
                         client
                             .execute(
-                                &format!("UPDATE {table} SET completed_at = $1 WHERE id = $2"),
-                                &[&now, &pk],
+                                &format!(
+                                    "UPDATE {table} SET completed_at = $1 WHERE {pk_column} = $2"
+                                ),
+                                &[&now, pk.bind()],
                             )
                             .await?;
                     } else {
                         client
                             .execute(
-                                &format!("UPDATE {table} SET completed_at = NULL WHERE id = $1"),
-                                &[&pk],
+                                &format!(
+                                    "UPDATE {table} SET completed_at = NULL WHERE {pk_column} = $1"
+                                ),
+                                &[pk.bind()],
                             )
                             .await?;
                     }
@@ -545,17 +783,14 @@ async fn delete_step(client: &Client, label: &str, cutoff: DateTime<Utc>) -> Res
     let model = model_graph::models()
         .model(label)
         .ok_or_else(|| DbError::UnknownModel(label.to_string()))?;
+    let (_, pk_type) = pk_meta(model)?;
     // `all_objects` is a plain manager, so only the explicit predicate applies.
-    let rows = client
-        .query(
-            &format!(
-                "SELECT id FROM {} WHERE deleted_at < $1",
-                quote_ident(&model.table)
-            ),
-            &[&cutoff],
-        )
-        .await?;
-    let roots: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    let sql = delete_roots_sql(model)?;
+    let rows = client.query(&sql, &[&cutoff]).await?;
+    let roots = rows
+        .iter()
+        .map(|row| decode_pk(row, pk_type, 0))
+        .collect::<Result<Vec<_>, _>>()?;
     if roots.is_empty() {
         return Ok(());
     }
@@ -584,24 +819,25 @@ async fn delete_step(client: &Client, label: &str, cutoff: DateTime<Utc>) -> Res
 
 /// Django's `Collector.collect`: walk every reverse relation from the roots.
 struct Plan {
-    /// Rows to delete per table, in collection order.
-    deletes: Vec<(String, Vec<Uuid>)>,
+    /// Rows to delete per table, in collection order: table, pk column, ids.
+    deletes: Vec<(String, String, PkArray)>,
     /// `SET_NULL` column updates: `(child table, column, parent ids)`.
-    nulls: Vec<(String, String, Vec<Uuid>)>,
+    nulls: Vec<(String, String, PkArray)>,
 }
 
-async fn collect(tx: &Client, label: &str, roots: &[Uuid]) -> Result<Plan, DbError> {
-    let mut collected: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
-    let mut seen: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
+async fn collect(tx: &Client, label: &str, roots: &[PkValue]) -> Result<Plan, DbError> {
+    let mut collected: BTreeMap<String, Vec<PkValue>> = BTreeMap::new();
+    let mut seen: BTreeMap<String, BTreeSet<PkValue>> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
-    let mut pending: Vec<(String, Vec<Uuid>)> = vec![(label.to_string(), roots.to_vec())];
-    let mut nulls: BTreeMap<(String, String), BTreeSet<Uuid>> = BTreeMap::new();
+    let mut pending: Vec<(String, Vec<PkValue>)> = vec![(label.to_string(), roots.to_vec())];
+    let mut nulls: BTreeMap<(String, String, PrimaryKeyType), BTreeSet<PkValue>> = BTreeMap::new();
 
     while let Some((label, ids)) = pending.pop() {
         let Some(model) = model_graph::models().model(&label) else {
             continue;
         };
-        let fresh: Vec<Uuid> = ids
+        let (_, pk_type) = pk_meta(model)?;
+        let fresh: Vec<PkValue> = ids
             .into_iter()
             .filter(|id| seen.entry(label.clone()).or_default().insert(*id))
             .collect();
@@ -622,7 +858,7 @@ async fn collect(tx: &Client, label: &str, roots: &[Uuid]) -> Result<Plan, DbErr
                 "DO_NOTHING" => continue,
                 "SET_NULL" => {
                     nulls
-                        .entry((child.model.clone(), child.column.clone()))
+                        .entry((child.model.clone(), child.column.clone(), pk_type))
                         .or_default()
                         .extend(fresh.iter().copied());
                 }
@@ -632,13 +868,13 @@ async fn collect(tx: &Client, label: &str, roots: &[Uuid]) -> Result<Plan, DbErr
                     let Some(child_model) = model_graph::models().model(&child.model) else {
                         continue;
                     };
-                    let sql = format!(
-                        "SELECT id FROM {} WHERE {} = ANY($1)",
-                        quote_ident(&child_model.table),
-                        quote_ident(&child.column)
-                    );
-                    let rows = tx.query(&sql, &[&fresh]).await?;
-                    let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+                    let (sql, child_pk_type) = collect_children_query(child_model, &child.column)?;
+                    let args = PkArray::from_values(pk_type, &fresh)?;
+                    let rows = tx.query(&sql, &[args.bind()]).await?;
+                    let ids = rows
+                        .iter()
+                        .map(|row| decode_pk(row, child_pk_type, 0))
+                        .collect::<Result<Vec<_>, _>>()?;
                     if !ids.is_empty() {
                         pending.push((child.model.clone(), ids));
                     }
@@ -647,42 +883,55 @@ async fn collect(tx: &Client, label: &str, roots: &[Uuid]) -> Result<Plan, DbErr
         }
     }
 
-    let deletes = order
-        .into_iter()
-        .filter_map(|label| {
-            let model = model_graph::models().model(&label)?;
-            let ids = collected.remove(&label)?;
-            Some((model.table.clone(), ids))
-        })
-        .collect();
-    let nulls = nulls
-        .into_iter()
-        .filter_map(|((label, column), ids)| {
-            let model = model_graph::models().model(&label)?;
-            Some((model.table.clone(), column, ids.into_iter().collect()))
-        })
-        .collect();
-    Ok(Plan { deletes, nulls })
+    let mut deletes = Vec::with_capacity(order.len());
+    for label in order {
+        let Some(model) = model_graph::models().model(&label) else {
+            continue;
+        };
+        let Some(ids) = collected.remove(&label) else {
+            continue;
+        };
+        let (pk_column, pk_type) = pk_meta(model)?;
+        let array = PkArray::from_values(pk_type, &ids)?;
+        deletes.push((model.table.clone(), pk_column.to_string(), array));
+    }
+    let mut null_updates = Vec::with_capacity(nulls.len());
+    for ((label, column, pk_type), ids) in nulls {
+        let Some(model) = model_graph::models().model(&label) else {
+            continue;
+        };
+        let values: Vec<PkValue> = ids.into_iter().collect();
+        let array = PkArray::from_values(pk_type, &values)?;
+        null_updates.push((model.table.clone(), column, array));
+    }
+    Ok(Plan {
+        deletes,
+        nulls: null_updates,
+    })
 }
 
 async fn apply_plan(tx: &Client, plan: Plan) -> Result<(), DbError> {
     // Django applies `SET_NULL` updates before the deletes (the `field_updates`
     // loop in `django/db/models/deletion.py::Collector.delete`).
     for (table, column, ids) in plan.nulls {
+        let sql = format!(
+            "UPDATE {} SET {} = NULL WHERE {} = ANY($1)",
+            quote_ident(&table),
+            quote_ident(&column),
+            quote_ident(&column)
+        );
         for batch in ids.chunks(1000) {
-            let sql = format!(
-                "UPDATE {} SET {} = NULL WHERE {} = ANY($1)",
-                quote_ident(&table),
-                quote_ident(&column),
-                quote_ident(&column)
-            );
-            tx.execute(&sql, &[&batch.to_vec()]).await?;
+            tx.execute(&sql, &[batch.bind()]).await?;
         }
     }
-    for (table, ids) in plan.deletes {
+    for (table, pk_column, ids) in plan.deletes {
+        let sql = format!(
+            "DELETE FROM {} WHERE {} = ANY($1)",
+            quote_ident(&table),
+            quote_ident(&pk_column)
+        );
         for batch in ids.chunks(1000) {
-            let sql = format!("DELETE FROM {} WHERE id = ANY($1)", quote_ident(&table));
-            tx.execute(&sql, &[&batch.to_vec()]).await?;
+            tx.execute(&sql, &[batch.bind()]).await?;
         }
     }
     Ok(())
@@ -715,6 +964,13 @@ enum DbError {
     UnknownModel(String),
     #[error("json: {0}")]
     Json(String),
+    #[error("model {model} has unsupported primary key kind {kind}")]
+    UnsupportedPrimaryKey { model: String, kind: String },
+    #[error("expected {expected:?} primary key, found {found:?}")]
+    PrimaryKeyMismatch {
+        expected: PrimaryKeyType,
+        found: PrimaryKeyType,
+    },
 }
 
 #[cfg(test)]
@@ -797,5 +1053,443 @@ mod tests {
     fn quoting_escapes_double_quotes() {
         assert_eq!(quote_ident("group"), "\"group\"");
         assert_eq!(quote_ident("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn primary_key_payloads_decode_by_model_type() {
+        let project = model_graph::models()
+            .model("db.project")
+            .expect("db.project");
+        assert_eq!(
+            pk_meta(project).expect("db.project pk").1,
+            PrimaryKeyType::Uuid
+        );
+        let project_id = Uuid::new_v4();
+        assert_eq!(
+            parse_pk(
+                PrimaryKeyType::Uuid,
+                &serde_json::json!(project_id.to_string())
+            ),
+            Some(PkValue::Uuid(project_id))
+        );
+        assert_eq!(
+            parse_pk(PrimaryKeyType::Uuid, &serde_json::json!("not-a-uuid")),
+            None
+        );
+        assert_eq!(parse_pk(PrimaryKeyType::Uuid, &serde_json::json!(7)), None);
+
+        let identifier = model_graph::models()
+            .model("db.projectidentifier")
+            .expect("db.projectidentifier");
+        assert_eq!(
+            pk_meta(identifier).expect("db.projectidentifier pk").1,
+            PrimaryKeyType::Integer
+        );
+        assert_eq!(
+            parse_pk(PrimaryKeyType::Integer, &serde_json::json!(7)),
+            Some(PkValue::Integer(7))
+        );
+        assert_eq!(
+            parse_pk(PrimaryKeyType::Integer, &serde_json::json!("42")),
+            Some(PkValue::Integer(42))
+        );
+        assert_eq!(
+            parse_pk(PrimaryKeyType::Integer, &serde_json::json!("nope")),
+            None
+        );
+    }
+
+    #[test]
+    fn typed_primary_keys_bind_with_their_postgres_types() {
+        use tokio_postgres::types::Type;
+
+        fn accepts(param: &(dyn ToSql + Sync), ty: &Type) -> bool {
+            let mut buf = tokio_postgres::types::private::BytesMut::new();
+            param.to_sql_checked(ty, &mut buf).is_ok()
+        }
+
+        let uuid_pk = PkValue::Uuid(Uuid::new_v4());
+        assert!(accepts(uuid_pk.bind(), &Type::UUID));
+        assert!(!accepts(uuid_pk.bind(), &Type::INT8));
+
+        let int_pk = PkValue::Integer(7);
+        assert!(accepts(int_pk.bind(), &Type::INT8));
+        assert!(!accepts(int_pk.bind(), &Type::UUID));
+
+        let uuids = PkArray::from_values(PrimaryKeyType::Uuid, &[uuid_pk]).expect("uuid array");
+        assert!(accepts(uuids.bind(), &Type::UUID_ARRAY));
+        assert!(!accepts(uuids.bind(), &Type::INT8_ARRAY));
+        for batch in uuids.chunks(1000) {
+            assert!(accepts(batch.bind(), &Type::UUID_ARRAY));
+            assert!(!accepts(batch.bind(), &Type::INT8_ARRAY));
+        }
+
+        let ints = PkArray::from_values(PrimaryKeyType::Integer, &[int_pk]).expect("int array");
+        assert!(accepts(ints.bind(), &Type::INT8_ARRAY));
+        assert!(!accepts(ints.bind(), &Type::UUID_ARRAY));
+        for batch in ints.chunks(1000) {
+            assert!(accepts(batch.bind(), &Type::INT8_ARRAY));
+            assert!(!accepts(batch.bind(), &Type::UUID_ARRAY));
+        }
+
+        assert!(PkArray::from_values(PrimaryKeyType::Uuid, &[int_pk]).is_err());
+        assert!(PkArray::from_values(PrimaryKeyType::Integer, &[uuid_pk]).is_err());
+    }
+
+    #[test]
+    fn project_cascade_queries_project_identifiers_as_bigint() {
+        use tokio_postgres::types::Type;
+
+        let graph = model_graph::models();
+        let project = graph.model("db.project").expect("db.project");
+        let child = project
+            .children
+            .iter()
+            .find(|child| child.model == "db.projectidentifier")
+            .expect("project_identifiers reverse relation");
+        assert_eq!(child.column, "project_id");
+        assert!(child.one_to_one);
+        let child_model = graph
+            .model("db.projectidentifier")
+            .expect("db.projectidentifier");
+        let (sql, child_pk_type) =
+            cascade_relation_query(child, child_model).expect("cascade query");
+        assert_eq!(child_pk_type, PrimaryKeyType::Integer);
+        assert_eq!(
+            sql,
+            "SELECT \"id\", deleted_at FROM \"project_identifiers\" \
+             WHERE \"project_id\" = $1 AND deleted_at IS NULL"
+        );
+
+        // The parent project id remains a UUID bind, while the child's primary
+        // key is decoded/bound as a bigint.
+        let (_, parent_pk_type) = pk_meta(project).expect("project pk");
+        assert_eq!(parent_pk_type, PrimaryKeyType::Uuid);
+        let parent_ids = PkArray::from_values(parent_pk_type, &[PkValue::Uuid(Uuid::new_v4())])
+            .expect("project ids");
+        let mut buf = tokio_postgres::types::private::BytesMut::new();
+        assert!(
+            parent_ids
+                .bind()
+                .to_sql_checked(&Type::UUID_ARRAY, &mut buf)
+                .is_ok()
+        );
+        assert_eq!(child_model.pk_type(), Some(PrimaryKeyType::Integer));
+        let child_ids =
+            PkArray::from_values(child_pk_type, &[PkValue::Integer(11)]).expect("identifier ids");
+        let mut buf = tokio_postgres::types::private::BytesMut::new();
+        assert!(
+            child_ids
+                .bind()
+                .to_sql_checked(&Type::INT8_ARRAY, &mut buf)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn hard_delete_uses_bigint_pks_for_project_identifiers() {
+        use tokio_postgres::types::Type;
+
+        let graph = model_graph::models();
+        let identifier = graph
+            .model("db.projectidentifier")
+            .expect("db.projectidentifier");
+        let (pk_column, pk_type) = pk_meta(identifier).expect("projectidentifier pk");
+        assert_eq!(pk_column, "id");
+        assert_eq!(pk_type, PrimaryKeyType::Integer);
+        assert_eq!(
+            delete_roots_sql(identifier).expect("root query"),
+            "SELECT \"id\" FROM \"project_identifiers\" WHERE deleted_at < $1"
+        );
+        let (child_sql, child_pk_type) =
+            collect_children_query(identifier, "project_id").expect("child query");
+        assert_eq!(child_pk_type, PrimaryKeyType::Integer);
+        assert_eq!(
+            child_sql,
+            "SELECT \"id\" FROM \"project_identifiers\" WHERE \"project_id\" = ANY($1)"
+        );
+        let ids = PkArray::from_values(pk_type, &[PkValue::Integer(7)]).expect("ids");
+        let mut buf = tokio_postgres::types::private::BytesMut::new();
+        assert!(
+            ids.bind()
+                .to_sql_checked(&Type::INT8_ARRAY, &mut buf)
+                .is_ok()
+        );
+
+        // A UUID model keeps its old selection and binding.
+        let project = graph.model("db.project").expect("db.project");
+        assert_eq!(project.pk_type(), Some(PrimaryKeyType::Uuid));
+        assert_eq!(
+            delete_roots_sql(project).expect("project root query"),
+            "SELECT \"id\" FROM \"projects\" WHERE deleted_at < $1"
+        );
+
+        // Every model the final hard-delete sweep touches has a supported PK.
+        for model in graph.registry_models().filter(|model| model.has_deleted_at) {
+            assert!(
+                matches!(
+                    model.pk_type(),
+                    Some(PrimaryKeyType::Uuid | PrimaryKeyType::Integer)
+                ),
+                "{} has no supported primary key type",
+                model.label
+            );
+        }
+    }
+
+    async fn test_client() -> Option<Client> {
+        let url = match plane_db::schema_check::test_database_url() {
+            Ok(Some(url)) => url,
+            Ok(None) => {
+                println!(
+                    "deletion_db: skipped (PLANE_RS_TEST_DATABASE_URL is unset; \
+                     set PLANE_RS_REQUIRE_DB_TESTS=1 to make this a failure)"
+                );
+                return None;
+            }
+            Err(message) => panic!("{message}"),
+        };
+        let config =
+            <tokio_postgres::Config as std::str::FromStr>::from_str(&url).expect("Postgres URL");
+        let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager)
+            .max_size(2)
+            .build()
+            .expect("pool");
+        Some(pool.get().await.expect("connection"))
+    }
+
+    struct DbFixture {
+        user: Uuid,
+        workspace: Uuid,
+        project: Uuid,
+        identifiers: Vec<i64>,
+    }
+
+    impl DbFixture {
+        async fn teardown(&self, client: &Client) {
+            for id in &self.identifiers {
+                client
+                    .execute("DELETE FROM project_identifiers WHERE id = $1", &[id])
+                    .await
+                    .expect("delete a project identifier");
+            }
+            client
+                .execute("DELETE FROM projects WHERE id = $1", &[&self.project])
+                .await
+                .expect("delete a project");
+            client
+                .execute("DELETE FROM workspaces WHERE id = $1", &[&self.workspace])
+                .await
+                .expect("delete a workspace");
+            client
+                .execute("DELETE FROM users WHERE id = $1", &[&self.user])
+                .await
+                .expect("delete a user");
+        }
+    }
+
+    async fn db_fixture(client: &Client) -> DbFixture {
+        let user = Uuid::new_v4();
+        let now = Utc::now();
+        client
+            .execute(
+                "INSERT INTO users (id, password, username, email, first_name, last_name, \
+                 avatar, date_joined, created_at, updated_at, last_location, created_location, \
+                 is_superuser, is_managed, is_password_expired, is_active, is_staff, \
+                 is_email_verified, is_password_autoset, token, user_timezone, last_login_ip, \
+                 last_logout_ip, last_login_medium, last_login_uagent, is_bot, display_name, \
+                 is_email_valid, is_password_reset_required) \
+                 VALUES ($1, 'x', $2, $3, '', '', '', $4, $4, $4, '', '', FALSE, FALSE, FALSE, \
+                 TRUE, FALSE, FALSE, TRUE, $5, 'UTC', '', '', 'email', '', FALSE, '', FALSE, FALSE)",
+                &[
+                    &user,
+                    &Uuid::new_v4().simple().to_string(),
+                    &format!("deletion-{user}@example.com"),
+                    &now,
+                    &Uuid::new_v4().simple().to_string(),
+                ],
+            )
+            .await
+            .expect("insert a user");
+
+        let workspace = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO workspaces (id, created_at, updated_at, name, slug, owner_id, \
+                 timezone, background_color) \
+                 VALUES ($1, $2, $2, 'deletion', $3, $4, 'UTC', '#ffffff')",
+                &[&workspace, &now, &format!("deletion-{workspace}"), &user],
+            )
+            .await
+            .expect("insert a workspace");
+
+        let project = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO projects (id, created_at, updated_at, name, description, network, \
+                 identifier, workspace_id, cycle_view, module_view, issue_views_view, page_view, \
+                 intake_view, archive_in, close_in, logo_props, is_time_tracking_enabled, \
+                 is_issue_type_enabled, guest_view_all_features, timezone, archived_at) \
+                 VALUES ($1, $2, $2, $3, '', 2, $4, $5, TRUE, TRUE, TRUE, TRUE, TRUE, 30, 30, \
+                 '{}', FALSE, FALSE, FALSE, 'UTC', NULL)",
+                &[
+                    &project,
+                    &now,
+                    &format!("deletion-{project}"),
+                    &format!("DEL{}", &project.simple().to_string()[..8]),
+                    &workspace,
+                ],
+            )
+            .await
+            .expect("insert a project");
+
+        DbFixture {
+            user,
+            workspace,
+            project,
+            identifiers: Vec::new(),
+        }
+    }
+
+    async fn insert_project_identifier(
+        client: &Client,
+        fixture: &mut DbFixture,
+        deleted_at: Option<DateTime<Utc>>,
+    ) -> i64 {
+        let now = Utc::now();
+        let name = format!("ID{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let row = client
+            .query_one(
+                "INSERT INTO project_identifiers (created_at, updated_at, created_by_id, \
+                 updated_by_id, deleted_at, workspace_id, project_id, name) \
+                 VALUES ($1, $1, $2, $2, $3, $4, $5, $6) RETURNING id",
+                &[
+                    &now,
+                    &fixture.user,
+                    &deleted_at,
+                    &fixture.workspace,
+                    &fixture.project,
+                    &name,
+                ],
+            )
+            .await
+            .expect("insert a project identifier");
+        let id: i64 = row.get(0);
+        fixture.identifiers.push(id);
+        id
+    }
+
+    #[tokio::test]
+    async fn project_soft_delete_cascade_handles_bigint_project_identifier() {
+        let Some(client) = test_client().await else {
+            return;
+        };
+        let mut fixture = db_fixture(&client).await;
+        let identifier_id = insert_project_identifier(&client, &mut fixture, None).await;
+        client
+            .execute(
+                "UPDATE projects SET identifier = 'dlteabc' WHERE id = $1",
+                &[&fixture.project],
+            )
+            .await
+            .expect("lowercase project identifier");
+
+        let result = cascade(&client, "db.project", PkValue::Uuid(fixture.project)).await;
+        assert!(result.is_ok(), "cascade failed: {result:?}");
+
+        let project_row = client
+            .query_one(
+                "SELECT deleted_at, identifier FROM projects WHERE id = $1",
+                &[&fixture.project],
+            )
+            .await
+            .expect("project row");
+        let project_deleted_at: Option<DateTime<Utc>> = project_row.get(0);
+        assert!(project_deleted_at.is_some(), "project was not soft-deleted");
+        let project_identifier: String = project_row.get(1);
+        assert_eq!(project_identifier, "DLTEABC");
+
+        let row = client
+            .query_one(
+                "SELECT deleted_at, updated_at, created_by_id, updated_by_id \
+                 FROM project_identifiers WHERE id = $1",
+                &[&identifier_id],
+            )
+            .await
+            .expect("project identifier row");
+        let deleted_at: Option<DateTime<Utc>> = row.get(0);
+        let updated_at: DateTime<Utc> = row.get(1);
+        assert!(
+            deleted_at.is_some(),
+            "project identifier was not soft-deleted"
+        );
+        assert_eq!(deleted_at, Some(updated_at));
+        let created_by: Option<Uuid> = row.get(2);
+        let updated_by: Option<Uuid> = row.get(3);
+        assert!(created_by.is_none(), "created_by_id was not cleared");
+        assert!(updated_by.is_none(), "updated_by_id was not cleared");
+
+        fixture.teardown(&client).await;
+    }
+
+    #[tokio::test]
+    async fn hard_delete_steps_handle_bigint_project_identifiers() {
+        let Some(client) = test_client().await else {
+            return;
+        };
+        let cutoff = Utc::now() - Duration::days(30);
+        let old = Utc::now() - Duration::days(60);
+
+        // The bigint model as its own hard-delete root.
+        let mut root_fixture = db_fixture(&client).await;
+        let root_identifier =
+            insert_project_identifier(&client, &mut root_fixture, Some(old)).await;
+        delete_step(&client, "db.projectidentifier", cutoff)
+            .await
+            .expect("delete_step projectidentifier");
+        let remaining: i64 = client
+            .query_one(
+                "SELECT count(*) FROM project_identifiers WHERE id = $1",
+                &[&root_identifier],
+            )
+            .await
+            .expect("count project identifier")
+            .get(0);
+        assert_eq!(remaining, 0);
+        root_fixture.teardown(&client).await;
+
+        // A UUID root whose collector cascades into the bigint child.
+        let mut cascade_fixture = db_fixture(&client).await;
+        let child_identifier = insert_project_identifier(&client, &mut cascade_fixture, None).await;
+        client
+            .execute(
+                "UPDATE projects SET deleted_at = $1 WHERE id = $2",
+                &[&old, &cascade_fixture.project],
+            )
+            .await
+            .expect("age the project");
+        delete_step(&client, "db.project", cutoff)
+            .await
+            .expect("delete_step project");
+        let projects: i64 = client
+            .query_one(
+                "SELECT count(*) FROM projects WHERE id = $1",
+                &[&cascade_fixture.project],
+            )
+            .await
+            .expect("count project")
+            .get(0);
+        assert_eq!(projects, 0);
+        let identifiers: i64 = client
+            .query_one(
+                "SELECT count(*) FROM project_identifiers WHERE id = $1",
+                &[&child_identifier],
+            )
+            .await
+            .expect("count project identifier")
+            .get(0);
+        assert_eq!(identifiers, 0);
+        cascade_fixture.teardown(&client).await;
     }
 }
