@@ -353,7 +353,8 @@ pub fn workspace_list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResp
             views.push(Row::decode(row, false)?);
         }
         let values: Vec<IssueViewSerializer<'_>> = views.iter().map(Row::value).collect();
-        let prepared = RequestRender::from_ctx(ctx);
+        // `fields=fields if fields else None`, with no `expand=` (`:87-90`).
+        let prepared = RequestRender::fields_only(ctx);
         let body = crate::common::render_list(&values, &prepared.render_ctx())?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
@@ -454,7 +455,8 @@ pub fn issue_list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse
             views.push(Row::decode(row, true)?);
         }
         let values: Vec<IssueViewSerializer<'_>> = views.iter().map(Row::value).collect();
-        let prepared = RequestRender::from_ctx(ctx);
+        // `fields=fields if fields else None`, with no `expand=` (`:346-347`).
+        let prepared = RequestRender::fields_only(ctx);
         let body = crate::common::render_list(&values, &prepared.render_ctx())?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })

@@ -824,8 +824,11 @@ pub fn lite_list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
         for row in rows.iter().take(window.row_limit() as usize) {
             lite.push(CycleLiteRow(CycleRow::from_row(row)?));
         }
-        let prepared = RequestRender::from_ctx(ctx);
-        let bytes = plane_http_app::common::render_list(&lite, &prepared.render_ctx())?;
+        // `CycleLiteSerializer(cycles, many=True).data` (`cycle.py:404`)
+        // without `fields=`/`expand=`: the query string is ignored, only the
+        // active timezone applies.
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let bytes = plane_http_app::common::render_list(&lite, &RenderCtx::full(&timezone))?;
         let total = {
             let row = client
                 .query_one(
@@ -1164,7 +1167,7 @@ pub fn issue_detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
         let Some(issue) = issue else {
             return Err(ViewError::ObjectDoesNotExist);
         };
-        let bundle = crate::issues::IssueBundle {
+        let mut bundle = crate::issues::IssueBundle {
             issue: plane_db::models::issue::Issue::from_row(&issue, 0).map_err(ViewError::from)?,
             assignee_ids: Vec::new(),
             label_ids: Vec::new(),
@@ -1239,6 +1242,23 @@ pub fn issue_detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
             .updated_by
             .and_then(|id| users.get(&id))
             .map(issues::UserLiteOwned::serializer);
+        // v1 maps `issue` to `IssueSerializer`, `project` to
+        // `ProjectLiteSerializer` and `workspace` to `WorkspaceLiteSerializer`
+        // (`plane/api/serializers/base.py:102-113`).
+        if requested.contains(&"issue") {
+            issues::load_plain_bundle_relations(client, std::slice::from_mut(&mut bundle)).await?;
+        }
+        let issue_serializer = requested.contains(&"issue").then(|| bundle.serializer());
+        let projects = if requested.contains(&"project") {
+            issues::load_projects(client, &[serializer.project]).await?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let workspaces = if requested.contains(&"workspace") {
+            issues::load_workspaces(client, &[serializer.workspace]).await?
+        } else {
+            std::collections::HashMap::new()
+        };
         let v1 = user_lite_context(ctx, client).await?;
         let mut resolved: Vec<Expansion<'_>> = Vec::new();
         for (name, user) in [("created_by", &created_by), ("updated_by", &updated_by)] {
@@ -1249,12 +1269,27 @@ pub fn issue_detail<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespon
                 });
             }
         }
+        if let Some(project) = projects.get(&serializer.project) {
+            resolved.push(Expansion {
+                name: "project",
+                value: project_value(project),
+            });
+        }
+        if let Some(workspace) = workspaces.get(&serializer.workspace) {
+            resolved.push(Expansion {
+                name: "workspace",
+                value: workspace_value(workspace),
+            });
+        }
+        if let Some(issue) = &issue_serializer {
+            resolved.push(Expansion {
+                name: "issue",
+                value: DrfValue::nested(issue),
+            });
+        }
         let values: Vec<Expansion<'_>> =
             crate::common::render::expansions(&requested, &resolved, |name| match name {
-                "issue" => Some(serializer.issue),
                 "cycle" => Some(serializer.cycle),
-                "project" => Some(serializer.project),
-                "workspace" => Some(serializer.workspace),
                 "created_by" => serializer.created_by,
                 "updated_by" => serializer.updated_by,
                 _ => None,
@@ -1592,9 +1627,10 @@ fn render_plain_cycle(ctx: &ViewCtx<'_>, row: &CycleRow) -> Result<Vec<u8>, View
 }
 
 /// `json.dumps(CycleSerializer(cycle).data, cls=DjangoJSONEncoder)` — the
-/// PATCH activity's `current_instance` (`cycle.py:551`).
-fn plain_cycle_json(row: &CycleRow) -> Result<String, ViewError> {
-    let value = PlainCycle(row).to_json(chrono_tz::UTC);
+/// PATCH activity's `current_instance` (`cycle.py:551`), rendered in the active
+/// user timezone (`TimezoneMixin`).
+fn plain_cycle_json(row: &CycleRow, timezone: chrono_tz::Tz) -> Result<String, ViewError> {
+    let value = PlainCycle(row).to_json(timezone);
     let bytes = plane_serde::to_vec(plane_serde::Dialect::Django, &value)
         .map_err(|error| ViewError::Unknown(error.to_string()))?;
     String::from_utf8(bytes).map_err(|error| ViewError::Unknown(error.to_string()))
@@ -2138,8 +2174,9 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         };
         let cycle = CycleRow::from_row(row)?;
         // `current_instance = json.dumps(CycleSerializer(cycle).data, …)`
-        // (`:551`) — before the archived guard.
-        let current_instance = plain_cycle_json(&cycle)?;
+        // (`:551`) — before the archived guard, in the active user timezone.
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let current_instance = plain_cycle_json(&cycle, timezone)?;
         if cycle.archived_at.is_some() {
             return Ok(error_body(400, "Archived cycle cannot be edited"));
         }
@@ -2561,7 +2598,8 @@ pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             )
             .await
             .map_err(db_error)?;
-        let body = render_through_rows(&rows, true)?;
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let body = render_through_rows(&rows, true, timezone)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }
@@ -2679,8 +2717,11 @@ pub(crate) enum ActivityShape {
 
 /// `ModuleIssueSerializer(get_queryset(), many=True)`: the same row shape as
 /// the cycle through-list with the last FK renamed.
-pub(crate) fn render_module_issue_rows(rows: &[tokio_postgres::Row]) -> Result<Vec<u8>, ViewError> {
-    render_through_rows(rows, false)
+pub(crate) fn render_module_issue_rows(
+    rows: &[tokio_postgres::Row],
+    timezone: chrono_tz::Tz,
+) -> Result<Vec<u8>, ViewError> {
+    render_through_rows(rows, false, timezone)
 }
 
 /// `issue_activity.delay(...)` in the shape the call site uses.
@@ -2741,6 +2782,7 @@ pub(crate) async fn publish_issue_activity(
 fn render_through_rows(
     rows: &[tokio_postgres::Row],
     with_count: bool,
+    timezone: chrono_tz::Tz,
 ) -> Result<Vec<u8>, ViewError> {
     let mut body = Vec::with_capacity(rows.len() * 320 + 2);
     body.push(b'[');
@@ -2774,7 +2816,7 @@ fn render_through_rows(
                 cycle: last,
             };
             body.extend(
-                plane_serializers::render(&serializer, &RenderCtx::utc())
+                plane_serializers::render(&serializer, &RenderCtx::full(&timezone))
                     .map_err(ViewError::from)?,
             );
         } else {
@@ -2792,7 +2834,7 @@ fn render_through_rows(
                 issue: last,
             };
             body.extend(
-                plane_serializers::render(&serializer, &RenderCtx::utc())
+                plane_serializers::render(&serializer, &RenderCtx::full(&timezone))
                     .map_err(ViewError::from)?,
             );
         }

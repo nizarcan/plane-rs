@@ -662,8 +662,16 @@ async fn render_labels(
     // `?expand=parent` renders a Label through `IssueLiteSerializer`
     // (`plane/api/serializers/base.py:111`), whose `sequence_id` a Label does
     // not have. A non-null parent is the AttributeError → family 500; a NULL
-    // one stays null (`:126-132`).
-    if requested.contains(&"parent") && labels.iter().any(|label| label.parent_id.is_some()) {
+    // one stays null (`:126-132`). `fields=` removes `parent` before
+    // `to_representation` runs, so nothing is rendered (and no error raised)
+    // when the mask excludes it.
+    let parent_emitted = prepared
+        .render_ctx()
+        .emits("parent", plane_serializers::FilterMode::RemoveFields);
+    if requested.contains(&"parent")
+        && parent_emitted
+        && labels.iter().any(|label| label.parent_id.is_some())
+    {
         return Err(ViewError::Unknown(
             "AttributeError: 'Label' object has no attribute 'sequence_id'".to_owned(),
         ));
@@ -689,8 +697,8 @@ async fn render_labels(
         }
     }
     let mut workspaces = lite::load_workspaces(client, &workspace_ids).await?;
-    let users = lite::load_users(client, &user_ids).await?;
-    let projects = load_projects(client, &project_ids).await?;
+    let mut users = lite::load_users(client, &user_ids).await?;
+    let mut projects = load_projects(client, &project_ids).await?;
     let mut asset_ids = lite::asset_ids(
         &HashMap::<Uuid, lite::LiteProject>::new(),
         &workspaces,
@@ -703,6 +711,8 @@ async fn render_labels(
     );
     let urls = lite::load_asset_urls(client, &asset_ids).await?;
     lite::apply_workspaces(&mut workspaces, &urls)?;
+    lite::apply_users(&mut users, &urls)?;
+    apply_project_urls(&mut projects, &urls)?;
 
     let mut out = Vec::with_capacity(serializers.len() * 512 + 2);
     out.push(b'[');
@@ -848,6 +858,34 @@ pub async fn load_projects(
             },
         );
     }
+    Ok(projects)
+}
+
+/// Fill `cover_image_url` from a resolved asset map (`Project.cover_image_url`,
+/// `plane/db/models/project.py:128-139`).
+pub fn apply_project_urls(
+    projects: &mut HashMap<Uuid, ProjectLite>,
+    urls: &lite::AssetUrls,
+) -> Result<(), ViewError> {
+    for project in projects.values_mut() {
+        let text = project.cover_image.clone().unwrap_or_default();
+        project.cover_image_url = lite::asset_or_text(project.cover_image_asset_id, text, urls)?;
+    }
+    Ok(())
+}
+
+/// [`load_projects`] with `cover_image_url` resolved from the `FileAsset` rows.
+pub async fn load_projects_with_urls(
+    client: &Client,
+    ids: &HashSet<Uuid>,
+) -> Result<HashMap<Uuid, ProjectLite>, ViewError> {
+    let mut projects = load_projects(client, ids).await?;
+    let asset_ids: HashSet<Uuid> = projects
+        .values()
+        .filter_map(|project| project.cover_image_asset_id)
+        .collect();
+    let urls = lite::load_asset_urls(client, &asset_ids).await?;
+    apply_project_urls(&mut projects, &urls)?;
     Ok(projects)
 }
 

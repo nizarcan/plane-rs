@@ -1525,8 +1525,8 @@ async fn load_expansion_sources(
     }
     let mut workspaces =
         plane_http_app::projects::lite::load_workspaces(client, &workspace_ids).await?;
-    let users = plane_http_app::projects::lite::load_users(client, &user_ids).await?;
-    let projects = crate::labels::load_projects(client, &project_ids).await?;
+    let mut users = plane_http_app::projects::lite::load_users(client, &user_ids).await?;
+    let mut projects = crate::labels::load_projects(client, &project_ids).await?;
     let mut asset_ids = plane_http_app::projects::lite::asset_ids(
         &HashMap::<Uuid, plane_http_app::projects::lite::LiteProject>::new(),
         &workspaces,
@@ -1539,6 +1539,8 @@ async fn load_expansion_sources(
     );
     let urls = plane_http_app::projects::lite::load_asset_urls(client, &asset_ids).await?;
     plane_http_app::projects::lite::apply_workspaces(&mut workspaces, &urls)?;
+    plane_http_app::projects::lite::apply_users(&mut users, &urls)?;
+    crate::labels::apply_project_urls(&mut projects, &urls)?;
     Ok(ExpansionSources {
         workspaces,
         users,
@@ -1716,9 +1718,10 @@ fn link_document(
                         ])
                     })
                 }
-                (Some(sources), "project") => {
-                    sources.projects.get(&link.project_id).map(project_document)
-                }
+                (Some(sources), "project") => sources
+                    .projects
+                    .get(&link.project_id)
+                    .map(|project| project_document(project, &timezone)),
                 (Some(sources), "created_by") => link
                     .created_by_id
                     .and_then(|id| sources.users.get(&id))
@@ -1727,10 +1730,16 @@ fn link_document(
                     .updated_by_id
                     .and_then(|id| sources.users.get(&id))
                     .map(|user| user_document(user, v1.can_see_emails(user.id))),
+                // v1 maps `issue` to the full `IssueSerializer`
+                // (`plane/api/serializers/base.py:107`), resolved against the
+                // `IntakeIssue.issue` FK.
+                (_, "issue") => Some(match detail {
+                    Some(detail) => v1_issue_document(detail, &timezone)?,
+                    None => Doc::uuid(link.issue_id),
+                }),
                 // Every other name is `getattr(instance, "<name>_id", None)`:
-                // `issue`/`duplicate_to`/`inbox` have such an attribute, the
-                // rest do not.
-                (_, "issue") => Some(Doc::uuid(link.issue_id)),
+                // `duplicate_to`/`inbox` have such an attribute, the rest do
+                // not.
                 (_, "duplicate_to") => Some(Doc::opt_uuid(link.duplicate_to_id)),
                 (_, "intake") => Some(Doc::uuid(link.intake_id)),
                 _ => Some(Doc::Null),
@@ -1829,7 +1838,78 @@ fn issue_detail_document(detail: &IssueDetailRow, timezone: &chrono_tz::Tz) -> D
     ])
 }
 
-fn project_document(project: &crate::labels::ProjectLite) -> Doc {
+/// `plane.api.serializers.issue.IssueSerializer(issue).data`, the nested
+/// value `expand=issue` resolves to (`plane/api/serializers/base.py:107,131`).
+fn v1_issue_document(detail: &IssueDetailRow, timezone: &chrono_tz::Tz) -> Result<Doc, ViewError> {
+    let zoned =
+        |value: DateTime<Utc>| Doc::DateTimeZoned(value.with_timezone(timezone).fixed_offset());
+    let zoned_opt = |value: Option<DateTime<Utc>>| value.map_or(Doc::Null, zoned);
+    let ids = |values: &[Uuid]| Doc::Array(values.iter().copied().map(Doc::uuid).collect());
+    let issue = &detail.issue;
+    if issue.description_binary.is_some() {
+        // `ModelField.to_representation` hands the bytes to DRF's JSON
+        // encoder, which raises `TypeError` (a 500).
+        return Err(ViewError::Unknown(
+            "TypeError: Object of type bytes is not JSON serializable".to_owned(),
+        ));
+    }
+    Ok(Doc::Object(vec![
+        ("id".to_owned(), Doc::uuid(issue.id)),
+        ("type_id".to_owned(), Doc::opt_uuid(issue.type_id)),
+        ("created_at".to_owned(), zoned(issue.created_at)),
+        ("updated_at".to_owned(), zoned(issue.updated_at)),
+        ("deleted_at".to_owned(), zoned_opt(issue.deleted_at)),
+        (
+            "point".to_owned(),
+            issue
+                .point
+                .map_or(Doc::Null, |point| Doc::Int(i64::from(point))),
+        ),
+        ("name".to_owned(), Doc::string(issue.name.as_str())),
+        (
+            "description_html".to_owned(),
+            Doc::string(issue.description_html.as_str()),
+        ),
+        ("description_binary".to_owned(), Doc::Null),
+        ("priority".to_owned(), Doc::string(issue.priority.as_str())),
+        ("start_date".to_owned(), Doc::opt_date(issue.start_date)),
+        ("target_date".to_owned(), Doc::opt_date(issue.target_date)),
+        (
+            "sequence_id".to_owned(),
+            Doc::Int(i64::from(issue.sequence_id)),
+        ),
+        ("sort_order".to_owned(), Doc::Float(issue.sort_order)),
+        ("completed_at".to_owned(), zoned_opt(issue.completed_at)),
+        ("archived_at".to_owned(), Doc::opt_date(issue.archived_at)),
+        ("is_draft".to_owned(), Doc::Bool(issue.is_draft)),
+        (
+            "external_source".to_owned(),
+            issue
+                .external_source
+                .as_deref()
+                .map_or(Doc::Null, Doc::string),
+        ),
+        (
+            "external_id".to_owned(),
+            issue.external_id.as_deref().map_or(Doc::Null, Doc::string),
+        ),
+        ("created_by".to_owned(), Doc::opt_uuid(issue.created_by_id)),
+        ("updated_by".to_owned(), Doc::opt_uuid(issue.updated_by_id)),
+        ("project".to_owned(), Doc::uuid(issue.project_id)),
+        ("workspace".to_owned(), Doc::uuid(issue.workspace_id)),
+        ("parent".to_owned(), Doc::opt_uuid(issue.parent_id)),
+        ("state".to_owned(), Doc::opt_uuid(issue.state_id)),
+        (
+            "estimate_point".to_owned(),
+            Doc::opt_uuid(issue.estimate_point_id),
+        ),
+        ("type".to_owned(), Doc::opt_uuid(issue.type_id)),
+        ("assignees".to_owned(), ids(&detail.assignee_ids)),
+        ("labels".to_owned(), ids(&detail.label_ids)),
+    ]))
+}
+
+fn project_document(project: &crate::labels::ProjectLite, timezone: &chrono_tz::Tz) -> Doc {
     Doc::Object(vec![
         ("id".to_owned(), Doc::uuid(project.id)),
         (
@@ -1863,7 +1943,12 @@ fn project_document(project: &crate::labels::ProjectLite) -> Doc {
                 .as_deref()
                 .map_or(Doc::Null, Doc::string),
         ),
-        ("archived_at".to_owned(), Doc::Null),
+        (
+            "archived_at".to_owned(),
+            project.archived_at.map_or(Doc::Null, |value| {
+                Doc::DateTimeZoned(value.with_timezone(timezone).fixed_offset())
+            }),
+        ),
     ])
 }
 
@@ -2167,5 +2252,107 @@ mod tests {
                 .map(|field| field.name)
                 .collect();
         assert_eq!(INTAKE_UPDATE_FIELDS, generated.as_slice());
+    }
+
+    use chrono::TimeZone;
+
+    fn issue() -> Issue {
+        let instant = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+        Issue {
+            created_at: instant,
+            updated_at: instant,
+            created_by_id: None,
+            updated_by_id: None,
+            deleted_at: None,
+            id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+            project_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+            workspace_id: Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
+            parent_id: None,
+            state_id: None,
+            point: Some(3),
+            estimate_point_id: None,
+            name: "Nested issue".to_owned(),
+            description_json: plane_db::JsonText::new("{}"),
+            description_html: "<p>Nested</p>".to_owned(),
+            description_stripped: Some("Nested".to_owned()),
+            description_binary: None,
+            priority: "high".to_owned(),
+            start_date: None,
+            target_date: None,
+            sequence_id: 7,
+            sort_order: 65535.0,
+            completed_at: None,
+            archived_at: None,
+            is_draft: false,
+            external_source: None,
+            external_id: None,
+            type_id: None,
+        }
+    }
+
+    #[test]
+    fn expand_issue_is_the_full_v1_issue_serializer() {
+        let label = Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap();
+        let user = Uuid::parse_str("55555555-5555-4555-8555-555555555555").unwrap();
+        let detail = IssueDetailRow {
+            issue: issue(),
+            state: None,
+            label_ids: vec![label],
+            assignee_ids: vec![user],
+        };
+        let document = v1_issue_document(&detail, &chrono_tz::UTC).expect("document");
+        let Doc::Object(entries) = &document else {
+            panic!("expected an object");
+        };
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, crate::issues::ISSUE_FIELDS);
+        let assignees = entries
+            .iter()
+            .find(|(key, _)| key == "assignees")
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert_eq!(
+            assignees.to_drf(),
+            br#"["55555555-5555-4555-8555-555555555555"]"#
+        );
+        let labels = entries
+            .iter()
+            .find(|(key, _)| key == "labels")
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert_eq!(
+            labels.to_drf(),
+            br#"["44444444-4444-4444-8444-444444444444"]"#
+        );
+    }
+
+    #[test]
+    fn expanded_project_archived_at_is_rendered_in_the_active_timezone() {
+        let project = crate::labels::ProjectLite {
+            id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+            identifier: "PROJ".to_owned(),
+            name: "Project".to_owned(),
+            cover_image: None,
+            cover_image_asset_id: None,
+            cover_image_url: None,
+            icon_prop: None,
+            emoji: None,
+            description: String::new(),
+            archived_at: Some(Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap()),
+        };
+        let timezone: chrono_tz::Tz = "Asia/Kolkata".parse().expect("zone");
+        let document = project_document(&project, &timezone);
+        let Doc::Object(entries) = document else {
+            panic!("expected an object");
+        };
+        let archived = entries
+            .iter()
+            .find(|(key, _)| key == "archived_at")
+            .map(|(_, value)| value.to_drf())
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(archived).unwrap(),
+            "\"2026-07-01T17:30:00+05:30\""
+        );
     }
 }

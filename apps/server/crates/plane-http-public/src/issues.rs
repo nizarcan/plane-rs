@@ -293,7 +293,7 @@ pub(crate) struct IssueBundle {
 }
 
 impl IssueBundle {
-    fn serializer(&self) -> IssueSerializer<'_> {
+    pub(crate) fn serializer(&self) -> IssueSerializer<'_> {
         IssueSerializer { bundle: self }
     }
 }
@@ -662,6 +662,46 @@ fn decode_issue(row: &tokio_postgres::Row) -> Result<IssueBundle, ViewError> {
         updated_by: None,
         estimate_point: None,
     })
+}
+
+/// Load plain `IssueSerializer` bundles for `expand=issue` on another v1
+/// serializer (`plane/api/serializers/base.py:121-136`): the issue row plus
+/// its through-table id lists, with no expansions of its own.
+pub(crate) async fn load_plain_issue_bundles(
+    client: &Client,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, IssueBundle>, ViewError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sql = format!(
+        "SELECT {} FROM issues WHERE issues.id = ANY($1)",
+        issue_columns()
+    );
+    let rows = client.query(&sql, &[&ids]).await.map_err(ViewError::from)?;
+    let mut bundles: Vec<IssueBundle> = rows.iter().map(decode_issue).collect::<Result<_, _>>()?;
+    if bundles.is_empty() {
+        return Ok(HashMap::new());
+    }
+    load_plain_bundle_relations(client, &mut bundles).await?;
+    Ok(bundles
+        .into_iter()
+        .map(|bundle| (bundle.issue.id, bundle))
+        .collect())
+}
+
+/// Attach the through-table id lists a plain `IssueSerializer` renders.
+pub(crate) async fn load_plain_bundle_relations(
+    client: &Client,
+    bundles: &mut [IssueBundle],
+) -> Result<(), ViewError> {
+    if bundles.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = bundles.iter().map(|bundle| bundle.issue.id).collect();
+    load_assignee_ids(client, &ids, bundles).await?;
+    load_label_ids(client, &ids, bundles).await?;
+    Ok(())
 }
 
 /// Run the statement and attach every relation the serializer can emit.
@@ -1404,6 +1444,15 @@ pub(crate) async fn render_issue(
 ) -> Result<Vec<u8>, ViewError> {
     let v1 = v1_context(ctx).await?;
     render_issue_with_context(ctx, bundle, v1)
+}
+
+/// `IssueSerializer(issue).data` with no `fields=`/`expand=` — the POST/PATCH
+/// write responses (`plane/api/views/issue.py:585,883`) ignore the query
+/// string, and render only in the active timezone.
+fn render_issue_plain(ctx: &ViewCtx<'_>, bundle: &IssueBundle) -> Result<Vec<u8>, ViewError> {
+    let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+    plane_serializers::render(&bundle.serializer(), &RenderCtx::full(&timezone))
+        .map_err(ViewError::from)
 }
 
 pub(crate) async fn render_issues(
@@ -2564,7 +2613,7 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
         }
 
         let bundle = bundle_after_write(client, issue.id).await?;
-        let body = render_issue(ctx, &bundle).await?;
+        let body = render_issue_plain(ctx, &bundle)?;
 
         // `issue_activity.delay(...)` (`issue.py:579-589`).
         let requested = plane_http_app::write::request_data_value(ctx)?;
@@ -2677,7 +2726,7 @@ pub fn patch<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vie
         .map_err(ViewError::from)?;
 
         let after = bundle_after_write(client, pk).await?;
-        let body = render_issue(ctx, &after).await?;
+        let body = render_issue_plain(ctx, &after)?;
 
         let accepted = writable_data(ctx, true)?;
         let accepted_text = dumps(&accepted)?;

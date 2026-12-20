@@ -40,7 +40,7 @@ use plane_serializers::generated::api_issue::{
     IssueActivitySerializer, IssueAttachmentSerializer, IssueCommentSerializer, IssueLinkSerializer,
 };
 use plane_serializers::generated::api_workspace::WorkspaceLiteSerializer;
-use plane_serializers::{DrfValue, Expansion, Expansions};
+use plane_serializers::{DrfValue, Expansion, Expansions, FilterMode};
 use plane_storage::{PresignGet, RequestInfo};
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
@@ -179,8 +179,11 @@ fn render_array<T: plane_serializers::DrfSerialize>(
     ctx: &ViewCtx<'_>,
     items: &[T],
 ) -> Result<Vec<u8>, ViewError> {
-    let prepared = RequestRender::from_ctx(ctx);
-    plane_http_app::common::render_list(items, &prepared.render_ctx())
+    // `IssueAttachmentSerializer(issue_attachments, many=True)`
+    // (`issue.py:2190`) is constructed without `fields=`/`expand=`, so the
+    // request's query string is ignored; the active timezone still applies.
+    let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+    plane_http_app::common::render_list(items, &plane_serializers::RenderCtx::full(&timezone))
 }
 
 /// The rows `expand=` may resolve for a sub-resource page.
@@ -189,14 +192,17 @@ struct SubExpansionSources {
     workspaces: HashMap<Uuid, plane_http_app::projects::lite::LiteWorkspace>,
     users: HashMap<Uuid, issues::UserLiteOwned>,
     projects: HashMap<Uuid, crate::labels::ProjectLite>,
+    issues: HashMap<Uuid, issues::IssueBundle>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn load_sub_expansion_sources(
     client: &Client,
     requested: &[&str],
     user_ids: HashSet<Uuid>,
     workspace_ids: HashSet<Uuid>,
     project_ids: HashSet<Uuid>,
+    issue_ids: HashSet<Uuid>,
 ) -> Result<SubExpansionSources, ViewError> {
     let workspaces = if requested.contains(&"workspace") {
         plane_http_app::projects::lite::load_workspaces(client, &workspace_ids).await?
@@ -213,7 +219,13 @@ async fn load_sub_expansion_sources(
         HashMap::new()
     };
     let projects = if requested.contains(&"project") {
-        crate::labels::load_projects(client, &project_ids).await?
+        crate::labels::load_projects_with_urls(client, &project_ids).await?
+    } else {
+        HashMap::new()
+    };
+    let issues = if requested.contains(&"issue") {
+        let wanted: Vec<Uuid> = issue_ids.into_iter().collect();
+        issues::load_plain_issue_bundles(client, &wanted).await?
     } else {
         HashMap::new()
     };
@@ -221,6 +233,7 @@ async fn load_sub_expansion_sources(
         workspaces,
         users,
         projects,
+        issues,
     })
 }
 
@@ -249,6 +262,7 @@ async fn render_links(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     for link in links {
         if requested.contains(&"created_by") {
             user_ids.extend(link.created_by_id);
@@ -262,10 +276,19 @@ async fn render_links(
         if requested.contains(&"project") {
             project_ids.insert(link.project_id);
         }
+        if requested.contains(&"issue") {
+            issue_ids.insert(link.issue_id);
+        }
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
     let mut out = Vec::with_capacity(links.len() * 512 + 2);
@@ -295,6 +318,7 @@ async fn render_links(
             .updated_by_id
             .and_then(|id| sources.users.get(&id))
             .map(issues::UserLiteOwned::serializer);
+        let issue = sources.issues.get(&link.issue_id).map(|b| b.serializer());
         let mut resolved: Vec<Expansion<'_>> = Vec::new();
         if let Some(workspace) = &workspace {
             resolved.push(Expansion {
@@ -315,6 +339,12 @@ async fn render_links(
                     value: DrfValue::nested(user),
                 });
             }
+        }
+        if let Some(issue) = &issue {
+            resolved.push(Expansion {
+                name: "issue",
+                value: DrfValue::nested(issue),
+            });
         }
         out.extend(render_expanded(
             &prepared,
@@ -344,6 +374,7 @@ async fn render_link(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     if requested.contains(&"created_by") {
         user_ids.extend(link.created_by_id);
     }
@@ -356,9 +387,18 @@ async fn render_link(
     if requested.contains(&"project") {
         project_ids.insert(link.project_id);
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    if requested.contains(&"issue") {
+        issue_ids.insert(link.issue_id);
+    }
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
     let workspace = sources
@@ -381,6 +421,7 @@ async fn render_link(
         .updated_by_id
         .and_then(|id| sources.users.get(&id))
         .map(issues::UserLiteOwned::serializer);
+    let issue = sources.issues.get(&link.issue_id).map(|b| b.serializer());
     let mut resolved: Vec<Expansion<'_>> = Vec::new();
     if let Some(workspace) = &workspace {
         resolved.push(Expansion {
@@ -401,6 +442,12 @@ async fn render_link(
                 value: DrfValue::nested(user),
             });
         }
+    }
+    if let Some(issue) = &issue {
+        resolved.push(Expansion {
+            name: "issue",
+            value: DrfValue::nested(issue),
+        });
     }
     render_expanded(
         &prepared,
@@ -427,6 +474,7 @@ async fn render_comments(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     for row in items {
         let comment = &row.comment;
         if requested.contains(&"created_by") {
@@ -444,12 +492,34 @@ async fn render_comments(
         if requested.contains(&"project") {
             project_ids.insert(comment.project_id);
         }
+        if requested.contains(&"issue") {
+            issue_ids.insert(comment.issue_id);
+        }
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
+    let render_ctx = prepared.render_ctx();
+    // `expand=parent` resolves through `IssueLiteSerializer`, which reads
+    // `sequence_id` off the `IssueComment` parent: a non-null parent is an
+    // AttributeError (500), while a null one stays null. `fields=` removes
+    // `parent` first, so a mask that excludes it never renders the field.
+    if requested.contains(&"parent")
+        && render_ctx.emits("parent", FilterMode::RemoveFields)
+        && items.iter().any(|row| row.comment.parent_id.is_some())
+    {
+        return Err(ViewError::Unknown(
+            "AttributeError: 'IssueComment' object has no attribute 'sequence_id'".to_owned(),
+        ));
+    }
     let mut out = Vec::with_capacity(items.len() * 512 + 2);
     out.push(b'[');
     for (index, row) in items.iter().enumerate() {
@@ -483,6 +553,10 @@ async fn render_comments(
             .actor_id
             .and_then(|id| sources.users.get(&id))
             .map(issues::UserLiteOwned::serializer);
+        let issue = sources
+            .issues
+            .get(&comment.issue_id)
+            .map(|b| b.serializer());
         let mut resolved: Vec<Expansion<'_>> = Vec::new();
         if let Some(workspace) = &workspace {
             resolved.push(Expansion {
@@ -507,6 +581,12 @@ async fn render_comments(
                     value: DrfValue::nested(user),
                 });
             }
+        }
+        if let Some(issue) = &issue {
+            resolved.push(Expansion {
+                name: "issue",
+                value: DrfValue::nested(issue),
+            });
         }
         out.extend(render_expanded(
             &prepared,
@@ -539,6 +619,7 @@ async fn render_comment(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     if requested.contains(&"created_by") {
         user_ids.extend(comment.created_by_id);
     }
@@ -554,11 +635,29 @@ async fn render_comment(
     if requested.contains(&"project") {
         project_ids.insert(comment.project_id);
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    if requested.contains(&"issue") {
+        issue_ids.insert(comment.issue_id);
+    }
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
+    let render_ctx = prepared.render_ctx();
+    if requested.contains(&"parent")
+        && render_ctx.emits("parent", FilterMode::RemoveFields)
+        && comment.parent_id.is_some()
+    {
+        return Err(ViewError::Unknown(
+            "AttributeError: 'IssueComment' object has no attribute 'sequence_id'".to_owned(),
+        ));
+    }
     let attachments: Vec<&str> = comment.attachments.iter().map(String::as_str).collect();
     let workspace =
         sources
@@ -585,6 +684,10 @@ async fn render_comment(
         .actor_id
         .and_then(|id| sources.users.get(&id))
         .map(issues::UserLiteOwned::serializer);
+    let issue = sources
+        .issues
+        .get(&comment.issue_id)
+        .map(|b| b.serializer());
     let mut resolved: Vec<Expansion<'_>> = Vec::new();
     if let Some(workspace) = &workspace {
         resolved.push(Expansion {
@@ -609,6 +712,12 @@ async fn render_comment(
                 value: DrfValue::nested(user),
             });
         }
+    }
+    if let Some(issue) = &issue {
+        resolved.push(Expansion {
+            name: "issue",
+            value: DrfValue::nested(issue),
+        });
     }
     render_expanded(
         &prepared,
@@ -637,6 +746,7 @@ async fn render_activities(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     for activity in items {
         if requested.contains(&"actor") {
             user_ids.extend(activity.actor_id);
@@ -647,10 +757,19 @@ async fn render_activities(
         if requested.contains(&"project") {
             project_ids.insert(activity.project_id);
         }
+        if requested.contains(&"issue") {
+            issue_ids.extend(activity.issue_id);
+        }
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
     let mut out = Vec::with_capacity(items.len() * 512 + 2);
@@ -677,6 +796,10 @@ async fn render_activities(
             .actor_id
             .and_then(|id| sources.users.get(&id))
             .map(issues::UserLiteOwned::serializer);
+        let issue = activity
+            .issue_id
+            .and_then(|id| sources.issues.get(&id))
+            .map(|b| b.serializer());
         let mut resolved: Vec<Expansion<'_>> = Vec::new();
         if let Some(workspace) = &workspace {
             resolved.push(Expansion {
@@ -694,6 +817,12 @@ async fn render_activities(
             resolved.push(Expansion {
                 name: "actor",
                 value: DrfValue::nested(actor),
+            });
+        }
+        if let Some(issue) = &issue {
+            resolved.push(Expansion {
+                name: "issue",
+                value: DrfValue::nested(issue),
             });
         }
         out.extend(render_expanded(
@@ -724,6 +853,7 @@ async fn render_activity(
     let mut user_ids = HashSet::new();
     let mut workspace_ids = HashSet::new();
     let mut project_ids = HashSet::new();
+    let mut issue_ids = HashSet::new();
     if requested.contains(&"actor") {
         user_ids.extend(activity.actor_id);
     }
@@ -733,9 +863,18 @@ async fn render_activity(
     if requested.contains(&"project") {
         project_ids.insert(activity.project_id);
     }
-    let sources =
-        load_sub_expansion_sources(client, &requested, user_ids, workspace_ids, project_ids)
-            .await?;
+    if requested.contains(&"issue") {
+        issue_ids.extend(activity.issue_id);
+    }
+    let sources = load_sub_expansion_sources(
+        client,
+        &requested,
+        user_ids,
+        workspace_ids,
+        project_ids,
+        issue_ids,
+    )
+    .await?;
     let v1 = user_lite_context(ctx, client).await?;
     let prepared = RequestRender::from_ctx(ctx);
     let attachments: Vec<&str> = activity.attachments.iter().map(String::as_str).collect();
@@ -756,6 +895,10 @@ async fn render_activity(
         .actor_id
         .and_then(|id| sources.users.get(&id))
         .map(issues::UserLiteOwned::serializer);
+    let issue = activity
+        .issue_id
+        .and_then(|id| sources.issues.get(&id))
+        .map(|b| b.serializer());
     let mut resolved: Vec<Expansion<'_>> = Vec::new();
     if let Some(workspace) = &workspace {
         resolved.push(Expansion {
@@ -773,6 +916,12 @@ async fn render_activity(
         resolved.push(Expansion {
             name: "actor",
             value: DrfValue::nested(actor),
+        });
+    }
+    if let Some(issue) = &issue {
+        resolved.push(Expansion {
+            name: "issue",
+            value: DrfValue::nested(issue),
         });
     }
     render_expanded(
@@ -1424,7 +1573,8 @@ pub fn relation_list<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewRespo
                AND ((issue_relations.issue_id = $3 \
                      AND issue_relations.related_issue_id IN ({VISIBLE_ISSUE})) \
                  OR (issue_relations.related_issue_id = $3 \
-                     AND issue_relations.issue_id IN ({VISIBLE_ISSUE})))"
+                     AND issue_relations.issue_id IN ({VISIBLE_ISSUE}))) \
+             ORDER BY issue_relations.created_at DESC"
         );
         let rows = client
             .query(&sql, &[&slug, &user, &issue_id])

@@ -571,7 +571,17 @@ fn render_project(
             });
         }
     }
-    let values = crate::common::render::expansions(requested, &resolved, |_| None);
+    // Both mapper fields and fields that are not in the v1 map take the
+    // `getattr(instance, "<name>_id", None)` fallback
+    // (`plane/api/serializers/base.py:137-139`). The three non-mapper FKs on
+    // `Project` answer with their `<name>_id` column; every other name has no
+    // such attribute and stays `null`.
+    let values = crate::common::render::expansions(requested, &resolved, |name| match name {
+        "cover_image_asset" => row.project.cover_image_asset_id,
+        "estimate" => row.project.estimate_id,
+        "default_state" => row.project.default_state_id,
+        _ => None,
+    });
     let render_ctx = prepared
         .render_ctx()
         .with_expansions(Expansions::new(requested, &values))
@@ -1955,8 +1965,10 @@ pub fn create<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, Vi
             );
         }
 
-        let prepared = RequestRender::from_ctx(ctx);
-        let body = render_project_plain(&rows[0], &prepared)?;
+        // `ProjectSerializer(project).data` (`project.py:337-338`) with no
+        // `fields=`/`expand=`.
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let body = render_project_plain(&rows[0], timezone)?;
         Ok(ViewResponse::raw(201, APPLICATION_JSON, body))
     })
 }
@@ -2274,17 +2286,18 @@ async fn publish_project_activity(
 
 /// `ProjectSerializer(project).data` with no `fields=`/`expand=`, rendered for
 /// the create/patch responses and used as `current_instance`'s source.
-fn render_project_plain(
-    row: &ProjectRow,
-    prepared: &RequestRender<'_>,
-) -> Result<Vec<u8>, ViewError> {
+fn render_project_plain(row: &ProjectRow, timezone: chrono_tz::Tz) -> Result<Vec<u8>, ViewError> {
     let serializer = row.serializer();
-    plane_serializers::render(&serializer, &prepared.render_ctx()).map_err(ViewError::from)
+    plane_serializers::render(&serializer, &RenderCtx::full(&timezone)).map_err(ViewError::from)
 }
 
 /// `json.dumps(ProjectSerializer(project).data, cls=DjangoJSONEncoder)`
 /// (`api/views/project.py:559`).
-async fn project_current_instance(client: &Client, project: &Project) -> Result<String, ViewError> {
+async fn project_current_instance(
+    client: &Client,
+    project: &Project,
+    timezone: chrono_tz::Tz,
+) -> Result<String, ViewError> {
     let mut row = ProjectRow {
         project: project.clone(),
         is_member: FieldValue::Absent,
@@ -2299,8 +2312,8 @@ async fn project_current_instance(client: &Client, project: &Project) -> Result<
     let mut rows = vec![row];
     resolve_cover_urls(client, &mut rows).await?;
     row = rows.remove(0);
-    let prepared = RenderCtx::utc();
-    let body = plane_serializers::render(&row.serializer(), &prepared).map_err(ViewError::from)?;
+    let body = plane_serializers::render(&row.serializer(), &RenderCtx::full(&timezone))
+        .map_err(ViewError::from)?;
     let value = plane_serde::pyjson::loads(&body, "utf-8")
         .map_err(|error| ViewError::Unknown(error.to_string()))?;
     let bytes = plane_serde::to_vec(plane_serde::Dialect::Django, &value)
@@ -2348,8 +2361,9 @@ async fn patch_inner<'a>(ctx: &'a ViewCtx<'a>) -> Result<ViewResponse, ViewError
             Err(error) => return Err(ViewError::Unknown(error.to_string())),
         };
         // `current_instance = json.dumps(ProjectSerializer(project).data, …)`
-        // (`:559`).
-        let current_instance = project_current_instance(client, &project).await?;
+        // (`:559`) rendered in the active user timezone (`TimezoneMixin`).
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let current_instance = project_current_instance(client, &project, timezone).await?;
 
         // `intake_view = request.data.get("intake_view", project.intake_view)`
         // (`:561`).
@@ -2592,8 +2606,9 @@ async fn patch_inner<'a>(ctx: &'a ViewCtx<'a>) -> Result<ViewResponse, ViewError
         resolve_cover_urls(client, &mut rows).await?;
 
         publish_project_activity(ctx, &slug, pk, Some(current_instance), user).await?;
-        let prepared = RequestRender::from_ctx(ctx);
-        let body = render_project_plain(&rows[0], &prepared)?;
+        // `ProjectSerializer(project).data` (`project.py:633-634`) with no
+        // `fields=`/`expand=`.
+        let body = render_project_plain(&rows[0], timezone)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     }
 }

@@ -63,6 +63,20 @@ impl<'a> RequestRender<'a> {
         }
     }
 
+    /// Read only `fields=` and the active timezone; ignore `expand=`.
+    ///
+    /// For the views that pass `fields=` to the serializer but never pass
+    /// `expand=` (`plane/app/views/view/base.py:87-90,346-347`).
+    pub fn fields_only(ctx: &'a ViewCtx<'a>) -> Self {
+        Self {
+            timezone: ctx.timezone.copied().unwrap_or(chrono_tz::UTC),
+            fields: ctx
+                .fields()
+                .map(|names| names.into_iter().map(FieldEntry::name).collect()),
+            expand: Vec::new(),
+        }
+    }
+
     /// The context for one `drf_write`.
     ///
     /// `fields` is `None` when the parameter was absent — which is not the same

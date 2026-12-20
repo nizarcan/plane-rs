@@ -33,6 +33,7 @@
 
 use plane_drf::registry::{Registry, RegistryError};
 
+pub(crate) mod app_expand;
 pub mod lists;
 pub mod queries;
 pub mod row;

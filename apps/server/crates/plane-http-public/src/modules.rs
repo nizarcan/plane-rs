@@ -664,6 +664,28 @@ async fn render_modules(
 ) -> Result<Vec<u8>, ViewError> {
     let client = cycles::client(ctx)?;
     let members = members_of(client, modules).await?;
+    // `ModuleLiteSerializer(modules, many=True).data` (`module.py:325`) is
+    // constructed without `fields=`/`expand=`, so `/modules-lite/` ignores the
+    // query string and never loads expansion relations. Only the active
+    // timezone applies.
+    if lite {
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let render_ctx = RenderCtx::full(&timezone);
+        let mut body = Vec::with_capacity(modules.len() * 700 + 2);
+        body.push(b'[');
+        for (index, row) in modules.iter().enumerate() {
+            if index != 0 {
+                body.push(b',');
+            }
+            let value = ModuleLiteBody {
+                row,
+                members: &members[index],
+            };
+            body.extend(plane_serializers::render(&value, &render_ctx).map_err(ViewError::from)?);
+        }
+        body.push(b']');
+        return Ok(body);
+    }
     let requested = ctx.expand().unwrap_or_default();
     let relations = load_module_relations(ctx, modules, &requested).await?;
     let prepared = RequestRender::from_ctx(ctx);
@@ -680,19 +702,11 @@ async fn render_modules(
             .render_ctx()
             .with_expansions(expansions)
             .with_v1(v1);
-        if lite {
-            let value = ModuleLiteBody {
-                row,
-                members: &members[index],
-            };
-            body.extend(plane_serializers::render(&value, &render_ctx).map_err(ViewError::from)?);
-        } else {
-            let value = ModuleBody {
-                row,
-                members: &members[index],
-            };
-            body.extend(plane_serializers::render(&value, &render_ctx).map_err(ViewError::from)?);
-        }
+        let value = ModuleBody {
+            row,
+            members: &members[index],
+        };
+        body.extend(plane_serializers::render(&value, &render_ctx).map_err(ViewError::from)?);
     }
     body.push(b']');
     Ok(body)
@@ -1635,7 +1649,8 @@ pub fn issue_add<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse,
             )
             .await
             .map_err(cycles::db_error)?;
-        let body = cycles::render_module_issue_rows(&rows)?;
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
+        let body = cycles::render_module_issue_rows(&rows, timezone)?;
         Ok(ViewResponse::raw(200, APPLICATION_JSON, body))
     })
 }

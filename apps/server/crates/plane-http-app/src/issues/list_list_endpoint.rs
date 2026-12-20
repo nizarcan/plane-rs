@@ -35,8 +35,8 @@ use plane_jobs::celery::args::TaskArg;
 use plane_query::issue::query::IssueScope;
 use plane_query::json::Json;
 use plane_query::sql::{Frag, Select};
-use plane_serializers::FieldValue;
 use plane_serializers::generated::app_issue::IssueSerializer;
+use plane_serializers::{Expansions, FieldValue};
 use uuid::Uuid;
 
 use crate::common::RequestRender;
@@ -45,7 +45,7 @@ use crate::issues::lists::list_common::{
     self, ListRequest, client, error_body, kwarg_text, kwarg_uuid, prevalidate_list_filters,
     query_error, query_error_response, rendered, user_id, user_timezone,
 };
-use crate::issues::row;
+use crate::issues::{app_expand, row};
 
 plane_query! {
     /// `ProjectMember.objects.filter(workspace__slug=…, project_id=…,
@@ -241,13 +241,51 @@ async fn serialized<'a>(
     }
 
     let rows = fetch(client, &select).await?;
-    let prepared = RequestRender::from_ctx(ctx);
-    let render_ctx = prepared.render_ctx();
-    let mut body = Vec::with_capacity(rows.len() * 512 + 2);
-    body.push(b'[');
-    for (index, row) in rows.iter().enumerate() {
+    let requested = ctx.expand().unwrap_or_default();
+    let viewer = user_id(ctx)?;
+    let workspace_id: Option<Uuid> = if requested.contains(&"workspace") {
+        let slug = kwarg_text(ctx, "slug")?;
+        client
+            .query_opt("SELECT id FROM workspaces WHERE slug = $1", &[&slug])
+            .await
+            .map_err(ViewError::from)?
+            .map(|row| row.get(0))
+    } else {
+        None
+    };
+
+    let mut decoded: Vec<(app_expand::IssueKey, Json)> = Vec::with_capacity(rows.len());
+    for row in &rows {
         let value = row::decode_row(row)?;
         let Json::Object(entries) = &value else {
+            return Err(ViewError::Unknown("unexpected projection shape".to_owned()));
+        };
+        let get = |key: &str| {
+            entries
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        let key = app_expand::IssueKey {
+            id: required_uuid(get("id"))?,
+            workspace_id,
+            project_id: required_uuid(get("project_id"))?,
+            state_id: as_opt_uuid(get("state_id"))?,
+            parent_id: as_opt_uuid(get("parent_id"))?,
+            created_by_id: as_opt_uuid(get("created_by"))?,
+            updated_by_id: as_opt_uuid(get("updated_by"))?,
+            estimate_point_id: as_opt_uuid(get("estimate_point"))?,
+        };
+        decoded.push((key, value));
+    }
+    let keys: Vec<app_expand::IssueKey> = decoded.iter().map(|(key, _)| key.clone()).collect();
+    let data = app_expand::load(client, &keys, &requested, viewer).await?;
+
+    let prepared = RequestRender::from_ctx(ctx);
+    let mut body = Vec::with_capacity(decoded.len() * 512 + 2);
+    body.push(b'[');
+    for (index, (key, value)) in decoded.iter().enumerate() {
+        let Json::Object(entries) = value else {
             return Err(ViewError::Unknown("unexpected projection shape".to_owned()));
         };
         let get = |key: &str| {
@@ -299,6 +337,10 @@ async fn serialized<'a>(
         if index != 0 {
             body.push(b',');
         }
+        let values = app_expand::values(&data, key, IssueSerializer::FIELDS, &requested);
+        let render_ctx = prepared
+            .render_ctx()
+            .with_expansions(Expansions::new(&requested, &values));
         body.extend(plane_serializers::render(&serializer, &render_ctx)?);
     }
     body.push(b']');

@@ -720,8 +720,8 @@ async fn render_states(
         }
     }
     let mut workspaces = lite::load_workspaces(client, &workspace_ids).await?;
-    let users = lite::load_users(client, &user_ids).await?;
-    let projects = crate::labels::load_projects(client, &project_ids).await?;
+    let mut users = lite::load_users(client, &user_ids).await?;
+    let mut projects = crate::labels::load_projects(client, &project_ids).await?;
     let mut asset_ids = lite::asset_ids(
         &std::collections::HashMap::<Uuid, lite::LiteProject>::new(),
         &workspaces,
@@ -734,6 +734,8 @@ async fn render_states(
     );
     let urls = lite::load_asset_urls(client, &asset_ids).await?;
     lite::apply_workspaces(&mut workspaces, &urls)?;
+    lite::apply_users(&mut users, &urls)?;
+    crate::labels::apply_project_urls(&mut projects, &urls)?;
 
     let mut out = Vec::with_capacity(states.len() * 512 + 2);
     out.push(b'[');

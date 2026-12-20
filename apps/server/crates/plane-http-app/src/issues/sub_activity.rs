@@ -187,10 +187,13 @@ pub fn get<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, ViewE
         let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
 
         // `filters = {"created_at__gt": request.GET.get("created_at__gt")}`
-        // when the parameter is *present* (`activity.py:35-37`).
+        // when the parameter is *present* (`activity.py:35-37`). The raw value
+        // reaches the ORM lookup, whose `DateTimeField.get_prep_value` makes a
+        // naive value aware in `settings.TIME_ZONE` (UTC), not the active user
+        // timezone (`django/db/models/fields/__init__.py:1660-1677`).
         let created_at_gt = match ctx.query().get("created_at__gt") {
             None => None,
-            Some(value) => Some(parse_filter_datetime(value, timezone)?),
+            Some(value) => Some(parse_filter_datetime(value)?),
         };
 
         if !shared::issue_in_project(client, issue_id, project_id, slug).await? {
@@ -425,10 +428,10 @@ fn rendered_datetime(value: DateTime<Utc>, timezone: Tz) -> Result<String, ViewE
 
 /// Parse the filter value the way Django's `DateTimeField` does
 /// (`django/db/models/fields/__init__.py`, `django/utils/dateparse.py`): an ISO
-/// datetime with an optional timezone, or a bare date (midnight in the active
-/// timezone). An unparsable value is Django's `ValidationError`, which the
-/// family handler renders as a 400.
-fn parse_filter_datetime(value: &str, timezone: Tz) -> Result<DateTime<Utc>, ViewError> {
+/// datetime with an optional timezone, or a bare date (midnight in Django's
+/// default timezone, `settings.TIME_ZONE` = UTC). An unparsable value is
+/// Django's `ValidationError`, which the family handler renders as a 400.
+fn parse_filter_datetime(value: &str) -> Result<DateTime<Utc>, ViewError> {
     let mut rest = value;
     let year = take_digits(&mut rest, 4, 4).ok_or(ViewError::Validation)?;
     take_char(&mut rest, '-').ok_or(ViewError::Validation)?;
@@ -444,7 +447,7 @@ fn parse_filter_datetime(value: &str, timezone: Tz) -> Result<DateTime<Utc>, Vie
 
     if rest.is_empty() {
         let naive = date.and_hms_opt(0, 0, 0).ok_or(ViewError::Validation)?;
-        return localize(naive, None, timezone);
+        return localize(naive, None);
     }
 
     let separator = rest.chars().next().ok_or(ViewError::Validation)?;
@@ -509,13 +512,12 @@ fn parse_filter_datetime(value: &str, timezone: Tz) -> Result<DateTime<Utc>, Vie
         let seconds = i32::try_from(total * 60).map_err(|_| ViewError::Validation)?;
         Some(FixedOffset::east_opt(seconds).ok_or(ViewError::Validation)?)
     };
-    localize(naive, offset, timezone)
+    localize(naive, offset)
 }
 
 fn localize(
     naive: chrono::NaiveDateTime,
     offset: Option<FixedOffset>,
-    timezone: Tz,
 ) -> Result<DateTime<Utc>, ViewError> {
     match offset {
         Some(offset) => offset
@@ -523,15 +525,7 @@ fn localize(
             .single()
             .map(|value| value.with_timezone(&Utc))
             .ok_or(ViewError::Validation),
-        None => match timezone.from_local_datetime(&naive) {
-            chrono::LocalResult::Single(local) => Ok(local.with_timezone(&Utc)),
-            // `timezone.make_aware` uses `localize(is_dst=None)` and raises for
-            // a nonexistent or ambiguous local time; nothing catches it, so the
-            // request is a 500.
-            chrono::LocalResult::Ambiguous(_, _) | chrono::LocalResult::None => Err(
-                ViewError::Unknown("AmbiguousTimeError or NonExistentTimeError".to_string()),
-            ),
-        },
+        None => Ok(DateTime::from_naive_utc_and_offset(naive, Utc)),
     }
 }
 
@@ -567,32 +561,30 @@ mod tests {
 
     #[test]
     fn iso_datetimes_parse_like_django() {
-        let utc = chrono_tz::UTC;
         assert_eq!(
-            parse_filter_datetime("2026-01-01T00:00:00Z", utc).expect("utc"),
+            parse_filter_datetime("2026-01-01T00:00:00Z").expect("utc"),
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
         );
         assert_eq!(
-            parse_filter_datetime("2026-01-01 00:00", utc).expect("minutes only"),
+            parse_filter_datetime("2026-01-01 00:00").expect("minutes only"),
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
         );
         assert_eq!(
-            parse_filter_datetime("2026-1-1", utc).expect("single digit date"),
+            parse_filter_datetime("2026-1-1").expect("single digit date"),
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
         );
         assert_eq!(
-            parse_filter_datetime("2026-01-01T05:30:00+05:30", utc).expect("offset"),
+            parse_filter_datetime("2026-01-01T05:30:00+05:30").expect("offset"),
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
         );
         assert_eq!(
-            parse_filter_datetime("2026-01-01T00:00:00.5Z", utc).expect("micro"),
+            parse_filter_datetime("2026-01-01T00:00:00.5Z").expect("micro"),
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap() + Duration::microseconds(500_000)
         );
     }
 
     #[test]
     fn invalid_values_are_a_validation_error() {
-        let utc = chrono_tz::UTC;
         for value in [
             "",
             "garbage",
@@ -603,21 +595,25 @@ mod tests {
             "2026-01-01T00:00:00Zx",
         ] {
             assert!(
-                matches!(
-                    parse_filter_datetime(value, utc),
-                    Err(ViewError::Validation)
-                ),
+                matches!(parse_filter_datetime(value), Err(ViewError::Validation)),
                 "{value}"
             );
         }
     }
 
     #[test]
-    fn a_naive_value_is_interpreted_in_the_active_timezone() {
-        let berlin: Tz = "Europe/Berlin".parse().expect("zone");
+    fn a_naive_value_is_interpreted_in_djangos_default_timezone() {
+        // `DateTimeField.get_prep_value` makes a naive value aware in
+        // `settings.TIME_ZONE` (UTC), not the activated user timezone.
         assert_eq!(
-            parse_filter_datetime("2026-07-01T12:00:00", berlin).expect("berlin"),
-            Utc.with_ymd_and_hms(2026, 7, 1, 10, 0, 0).unwrap()
+            parse_filter_datetime("2026-07-01T12:00:00").expect("utc"),
+            Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap()
+        );
+        // A value that is ambiguous or nonexistent in Europe/Berlin is still
+        // valid because the bound is UTC.
+        assert_eq!(
+            parse_filter_datetime("2026-10-25T02:30:00").expect("utc"),
+            Utc.with_ymd_and_hms(2026, 10, 25, 2, 30, 0).unwrap()
         );
     }
 }

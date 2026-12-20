@@ -52,7 +52,6 @@ use uuid::Uuid;
 use super::lists::list_common::client;
 use super::sub_resources::sub_common as shared;
 use super::write_sub_queries as queries;
-use crate::common;
 use crate::common::jobs;
 use crate::write;
 
@@ -197,13 +196,18 @@ pub fn post<'a>(ctx: &'a ViewCtx<'a>) -> BoxFuture<'a, Result<ViewResponse, View
             });
         }
 
-        // `serializer = IssueSerializer(updated_sub_issues, many=True)`.
-        let prepared = common::RequestRender::from_ctx(ctx);
+        // `serializer = IssueSerializer(updated_sub_issues, many=True)` with
+        // no `fields=`/`expand=` (`sub_issue.py:293-300`); the request query
+        // string is ignored. The active timezone still applies.
+        let timezone = ctx.timezone.copied().unwrap_or(chrono_tz::UTC);
         let serializers: Vec<IssueSerializer<'_>> = updated
             .iter()
             .map(|row| issue_serializer(&row.issue))
             .collect();
-        let sub_issues = common::render_list(&serializers, &prepared.render_ctx())?;
+        let sub_issues = crate::common::render_list(
+            &serializers,
+            &plane_serializers::RenderCtx::full(&timezone),
+        )?;
 
         // `result = defaultdict(list)` (`:260-263`): insertion order, with a
         // `None` key rendered as `"null"` by `json.dumps`.
